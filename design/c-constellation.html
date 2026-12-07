@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시안 C · 별자리</title>
+<link href="https://fonts.googleapis.com/css2?family=Nanum+Myeongjo:wght@400;700;800&family=IBM+Plex+Sans+KR:wght@300;400;600&display=swap" rel="stylesheet">
+<style>
+:root{--night:#150d2e;--night2:#2a1650;--star:#ffe9b0;--mint:#7ef0c9;--rose:#ff7aa8;--dim:#8f84b8}
+*{box-sizing:border-box;margin:0}
+body{background:#0b0719;color:#efe9ff;font-family:'IBM Plex Sans KR',sans-serif;min-height:100vh;display:flex;justify-content:center;gap:28px;padding:24px 12px;flex-wrap:wrap;align-items:flex-start}
+nav{display:flex;flex-direction:column;gap:6px;min-width:150px}
+nav h2{font-family:'Nanum Myeongjo';font-size:18px;margin-bottom:6px;color:var(--star)}
+nav button{font:inherit;text-align:left;padding:8px 12px;border:1px solid #4a3a7a;background:transparent;color:#cfc6ee;border-radius:8px;cursor:pointer}
+nav button.on{background:var(--star);color:#2a1650;border-color:var(--star)}
+.phone{width:390px;height:800px;border-radius:34px;border:8px solid #2b2150;overflow:hidden;position:relative;background:radial-gradient(120% 80% at 50% 0%,var(--night2),var(--night) 60%,#0d0821)}
+.phone:before{content:"";position:absolute;inset:0;background-image:radial-gradient(1px 1px at 20px 30px,#fff,transparent),radial-gradient(1px 1px at 80px 120px,#fff9,transparent),radial-gradient(1.5px 1.5px at 160px 60px,#fff,transparent),radial-gradient(1px 1px at 240px 200px,#fff8,transparent),radial-gradient(1px 1px at 320px 90px,#fff,transparent),radial-gradient(1px 1px at 60px 300px,#fff7,transparent),radial-gradient(1.5px 1.5px at 300px 380px,#fff,transparent),radial-gradient(1px 1px at 120px 520px,#fff8,transparent),radial-gradient(1px 1px at 350px 640px,#fff,transparent),radial-gradient(1px 1px at 40px 700px,#fff9,transparent);background-size:380px 760px;animation:tw 4s infinite alternate;pointer-events:none}
+@keyframes tw{to{opacity:.45}}
+#screen{position:relative;height:100%;overflow:auto;padding:28px 24px 30px}
+h1{font-family:'Nanum Myeongjo';font-weight:800;font-size:40px;line-height:1.25;color:var(--star);letter-spacing:-1px}
+h2.t{font-family:'Nanum Myeongjo';font-weight:800;font-size:26px;color:var(--star)}
+p.m{color:var(--dim);font-size:14px;line-height:1.6;font-weight:300}
+.btn{font:600 16px 'IBM Plex Sans KR';border:0;background:var(--star);color:#2a1650;padding:13px 26px;border-radius:999px;cursor:pointer;margin-top:14px;box-shadow:0 0 24px #ffe9b066;transition:box-shadow .2s,transform .2s}
+.btn:hover{box-shadow:0 0 36px #ffe9b0aa}
+.btn.alt{background:transparent;color:var(--star);border:1px solid #ffe9b066;box-shadow:none}
+.btn.sm{padding:8px 16px;font-size:13px}
+input{width:100%;font:400 20px 'Nanum Myeongjo';padding:10px 0;background:transparent;border:0;border-bottom:1px solid #ffe9b088;color:var(--star);outline:0}
+input:focus{border-color:var(--mint)}
+svg{display:block;width:100%;height:auto;overflow:visible}
+.star circle.c{fill:var(--star);filter:drop-shadow(0 0 4px var(--star))}
+.star text{fill:#e9e0ff;font:400 12px 'IBM Plex Sans KR';text-anchor:middle}
+.star.me circle.c{fill:var(--rose);filter:drop-shadow(0 0 8px var(--rose))}
+.star.me text{fill:var(--rose);font-weight:600}
+.star{transition:transform 1.2s cubic-bezier(.5,0,.2,1)}
+.star.off circle.c{fill:#6e6296;filter:none}
+.edge{stroke:var(--mint);stroke-width:1.4;fill:none;filter:drop-shadow(0 0 3px var(--mint))}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.chip{border:1px solid #ffe9b055;border-radius:999px;padding:3px 12px;font-size:13px;color:var(--star)}
+.chip.me{background:var(--rose);color:#2a1650;border-color:var(--rose)}
+.chip:before{content:"✦ ";font-size:10px;color:var(--mint)}
+.link{display:flex;justify-content:space-between;align-items:center;border:1px solid #ffe9b033;border-radius:14px;padding:10px 14px;margin:16px 0;font-size:13px;color:var(--star);background:#ffffff0d}
+.status{text-align:center;font-family:'Nanum Myeongjo';font-weight:700;font-size:20px;min-height:30px;color:var(--star)}
+.row{display:flex;justify-content:space-between;align-items:baseline;padding:10px 0;border-bottom:1px solid #ffffff14;font-size:15px}
+.row b{font-family:'Nanum Myeongjo';font-size:17px;color:var(--star)}
+.row i{color:var(--mint);font-style:normal}
+.reveal{position:relative;height:620px}
+.reveal svg{position:absolute;inset:0}
+.name-out{position:absolute;left:0;right:0;bottom:70px;text-align:center;opacity:0;transform:translateY(20px);transition:all 1.1s ease 2.4s}
+.name-out small{display:block;color:var(--dim);margin-bottom:6px}
+.name-out b{font-family:'Nanum Myeongjo';font-weight:800;font-size:62px;color:var(--star);text-shadow:0 0 30px #ffe9b0aa}
+.reveal.go .name-out{opacity:1;transform:none}
+.tap{position:absolute;left:0;right:0;bottom:-6px;text-align:center;color:var(--dim);font-size:14px;transition:opacity .4s}
+.reveal.go .tap{opacity:0}
+.comet{stroke:var(--mint);stroke-width:2.2;fill:none;stroke-linecap:round;filter:drop-shadow(0 0 6px var(--mint));stroke-dasharray:var(--len);stroke-dashoffset:var(--len)}
+.reveal.go .comet{animation:dash 2s ease-in-out .3s forwards}
+@keyframes dash{to{stroke-dashoffset:0}}
+.pulse{animation:pulse 1.6s infinite;transform-origin:center;transform-box:fill-box}
+@keyframes pulse{50%{transform:scale(1.5);opacity:.6}}
+.target{opacity:.35;transition:opacity 1s 2.2s}
+.reveal.go .target{opacity:1}
+.target circle.c{fill:var(--mint);filter:drop-shadow(0 0 8px var(--mint))}
+.target text{fill:var(--mint)}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition-duration:.01s!important}}
+@media(max-width:560px){.phone{width:100%;max-width:390px}}
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<div class="phone"><div id="screen"></div></div>
+<script>
+const names=['민지','서준','하윤','도윤','지우','예은','시우','수아','현우','채원','지호','다은'];
+const order=[2,6,9,0,4,11,1,8,3,10,5,7];
+const to=i=>order[(order.indexOf(i)+1)%order.length];
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const ring=(i,r=118,c=170)=>{const k=order.indexOf(i),a=k/12*Math.PI*2-Math.PI/2;return[c+Math.cos(a)*r,c+Math.sin(a)*r*1.0]};
+const seedPos=i=>{const g=[[60,70],[270,50],[150,110],[300,170],[40,190],[210,150],[110,250],[260,260],[80,310],[200,320],[320,290],[160,190]];return g[i]};
+const stars=(posFn,me=-1,cls='')=>names.map((n,i)=>{const[x,y]=posFn(i);return`<g class="star ${i==me?'me':''} ${cls}" data-i="${i}" style="transform:translate(${x}px,${y}px)"><circle class="c" r="${i==me?6:4}"/><text y="22">${n}</text></g>`}).join('');
+const edges=()=>order.map((a,k)=>{const b=order[(k+1)%12],[x1,y1]=ring(a),[x2,y2]=ring(b);return`<line class="edge" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`}).join('');
+const S={
+home:()=>`<svg viewBox="0 0 340 200" style="margin:6px 0 -6px"><g opacity=".9">${[[30,40],[90,90],[150,30],[210,100],[280,50],[310,140],[240,170]].map((p,i,a)=>i?`<line class="edge" style="stroke-width:.8;opacity:.5" x1="${a[i-1][0]}" y1="${a[i-1][1]}" x2="${p[0]}" y2="${p[1]}"/>`:'').join('')}${[[30,40],[90,90],[150,30],[210,100],[280,50],[310,140],[240,170]].map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="3.5" fill="#ffe9b0" style="filter:drop-shadow(0 0 5px #ffe9b0)"/>`).join('')}</g></svg>
+ <h1>모두가 별이 되어<br>하나로 이어져요</h1><p class="m" style="margin-top:12px">누가 누구의 마니또인지는<br>본인과 관리자만 볼 수 있어요.</p>
+ <div style="margin-top:34px"><p class="m" style="margin-bottom:2px">방 이름</p><input value="3팀 송년회"></div>
+ <button class="btn" onclick="show('admin')">방 만들기</button>
+ <p class="m" style="margin:34px 0 4px">내가 만든 방</p><div class="row"><b>3팀 송년회</b><i>열기</i></div><div class="row"><b>동아리 번개</b><i>열기</i></div>`,
+admin:()=>`<h2 class="t">3팀 송년회</h2><p class="m">관측소 · 방 열림 · 12개의 별이 모였어요</p>
+ <div class="link"><span>manitto.vercel.app/#/j/e597b4</span><button class="btn alt sm" style="margin:0">복사</button></div>
+ <svg viewBox="0 0 340 340" id="sky">${stars(i=>seedPos(i))}</svg>
+ <div style="text-align:center"><button class="btn" onclick="show('draw')">별을 이어 마니또 정하기</button><p class="m" style="margin-top:8px">최소 3명 필요</p></div>`,
+wait:()=>`<h2 class="t">대기실</h2><p class="m">3팀 송년회 · 하윤님, 환영해요!</p>
+ <svg viewBox="0 0 340 340" style="margin-top:10px">${stars(i=>seedPos(i),2)}<circle class="pulse" cx="${seedPos(2)[0]}" cy="${seedPos(2)[1]}" r="9" fill="none" stroke="#ff7aa8"/></svg>
+ <div class="chips">${names.map((n,i)=>`<span class="chip ${i==2?'me':''}">${n}</span>`).join('')}</div>
+ <p class="m" style="text-align:center">🟢 연결됨 · 관리자가 별을 이으면 자동으로 알려줘요</p>
+ <div style="text-align:center"><button class="btn alt sm" onclick="show('result')">(시안) 결과 도착</button></div>`,
+draw:()=>`<h2 class="t" style="text-align:center">별을 섞고 있어요</h2><svg viewBox="0 0 340 340" id="sky" style="margin-top:6px"><g id="edges"></g>${stars(i=>seedPos(i))}</svg>
+ <div class="status" id="st"></div>
+ <div style="text-align:center"><button class="btn alt sm" onclick="show('draw')">다시 보기</button> <button class="btn sm" onclick="show('adminResult')">결과 보기</button></div>`,
+result:()=>`<p class="m" style="text-align:center">하윤님의 별에서 한 줄기 빛이 나가요</p>
+ <div class="reveal" id="rv" onclick="$('#rv').classList.add('go')"><svg viewBox="0 0 340 520">
+  <g class="star me" style="transform:translate(70px,90px)"><circle class="c" r="7"/><circle class="pulse" r="12" fill="none" stroke="#ff7aa8"/><text y="26">하윤</text></g>
+  <g class="star target" style="transform:translate(265px,310px)"><circle class="c" r="6"/><text y="24">${names[to(2)]}</text></g>
+  <path class="comet" id="cm" style="--len:260" d="M70 90 Q 190 120 265 310"/></svg>
+  <div class="name-out"><small>내가 챙겨줄 사람</small><b>${names[to(2)]}</b><p class="m" style="margin-top:8px">이 사람은 비밀로 해주세요</p></div><div class="tap">화면을 눌러 별빛을 따라가 보세요</div></div>`,
+adminResult:()=>`<h2 class="t">별자리 지도</h2><p class="m">별을 누르면 그 사람의 마니또 대상으로 빛이 이어져요.</p>
+ <svg viewBox="0 0 340 340" id="map" style="margin:6px 0"><defs><marker id="ah" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="#7ef0c9"/></marker></defs>
+ ${order.map((a,k)=>{const b=order[(k+1)%12],[x1,y1]=ring(a),[x2,y2]=ring(b),dx=x2-x1,dy=y2-y1,L=Math.hypot(dx,dy),sx=x1+dx/L*12,sy=y1+dy/L*12,ex=x2-dx/L*14,ey=y2-dy/L*14;return`<line class="edge" data-a="${a}" style="opacity:.55" marker-end="url(#ah)" x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}"/>`}).join('')}
+ ${stars(i=>ring(i))}</svg>
+ <div id="pick" class="status" style="font-size:16px;min-height:26px;color:var(--mint)">별을 눌러보세요</div>
+ <div style="margin-top:6px">${names.map((n,i)=>`<div class="row"><span>${n}</span><span><i>→</i> <b>${names[to(i)]}</b></span></div>`).join('')}</div>
+ <div style="text-align:center"><button class="btn sm">결과 복사</button> <button class="btn alt sm">처음부터</button></div>`
+};
+const FX={
+draw(){
+ const st=$('#st'),gs=$$('#sky .star'),R=()=>Math.random();
+ st.textContent='별들이 흩어져요…';
+ const t=setInterval(()=>gs.forEach(g=>g.style.transform=`translate(${20+R()*300}px,${20+R()*290}px)`),650);
+ setTimeout(()=>{clearInterval(t);st.textContent='제자리를 찾아가요…';gs.forEach(g=>{const[x,y]=ring(+g.dataset.i);g.style.transform=`translate(${x}px,${y}px)`})},3200);
+ setTimeout(()=>{st.textContent='별을 하나씩 이어요…';const E=$('#edges');
+  order.forEach((a,k)=>setTimeout(()=>{const b=order[(k+1)%12],[x1,y1]=ring(a),[x2,y2]=ring(b),l=document.createElementNS('http://www.w3.org/2000/svg','line');
+   l.setAttribute('class','edge');['x1','y1','x2','y2'].forEach((n,j)=>l.setAttribute(n,[x1,y1,x2,y2][j]));const len=Math.hypot(x2-x1,y2-y1);l.style.strokeDasharray=len;l.style.strokeDashoffset=len;l.style.transition='stroke-dashoffset .35s linear';E.appendChild(l);requestAnimationFrame(()=>requestAnimationFrame(()=>l.style.strokeDashoffset=0));
+   gs.find(g=>+g.dataset.i==a).querySelector('circle').style.fill='#7ef0c9'},k*260))},4800);
+ setTimeout(()=>st.textContent='하나의 별자리 완성 ✦',4800+12*260+300);
+},
+adminResult(){$$('#map .star').forEach(g=>g.style.cursor='pointer',g=>0);
+ $$('#map .star').forEach(g=>g.onclick=()=>{const i=+g.dataset.i;$$('#map .edge').forEach(e=>{e.style.opacity=+e.dataset.a==i?1:.12;e.style.strokeWidth=+e.dataset.a==i?3:1.4});$('#pick').textContent=`${names[i]} → ${names[to(i)]}`})}
+};
+const labels={home:'1 홈',admin:'2 관리자 · 대기',wait:'3 참가자 · 대기',draw:'4 추첨 효과',result:'5 결과 공개',adminResult:'6 관리자 · 결과'};
+function show(k){$('#screen').innerHTML=S[k]();$$('nav button').forEach(b=>b.classList.toggle('on',b.dataset.k==k));$('#screen').scrollTop=0;FX[k]&&FX[k]()}
+$('#nav').innerHTML='<h2>시안 C · 별자리</h2>'+Object.keys(labels).map(k=>`<button data-k="${k}" onclick="show('${k}')">${labels[k]}</button>`).join('');
+show(new URLSearchParams(location.search).get('s')||'home');
+</script>
+</body>
+</html>

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시안 B · 캡슐 뽑기</title>
+<link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Jua&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#ffdf3d;--ink:#1b1340;--pink:#ff5a8a;--mint:#2ee6b6;--blue:#3d7bff;--white:#fffdf2;--violet:#6c3bff}
+*{box-sizing:border-box;margin:0}
+body{background:#2a1c63;color:var(--ink);font-family:'Jua',sans-serif;min-height:100vh;display:flex;justify-content:center;gap:28px;padding:24px 12px;flex-wrap:wrap;align-items:flex-start}
+nav{display:flex;flex-direction:column;gap:6px;min-width:150px}
+nav h2{font-family:'Black Han Sans';font-weight:400;font-size:18px;margin-bottom:6px;color:#fff}
+nav button{font:inherit;text-align:left;padding:8px 12px;border:3px solid var(--ink);background:#fff;border-radius:12px;cursor:pointer;box-shadow:0 3px 0 var(--ink)}
+nav button.on{background:var(--pink);color:#fff}
+.phone{width:390px;height:800px;background:var(--bg);border-radius:34px;border:8px solid var(--ink);overflow:hidden;position:relative}
+#screen{height:100%;overflow:auto;padding:24px 20px 30px;position:relative}
+h1{font-family:'Black Han Sans';font-weight:400;font-size:46px;line-height:1.05;-webkit-text-stroke:2px var(--ink);color:#fff;text-shadow:0 5px 0 var(--ink);letter-spacing:1px}
+h2.t{font-family:'Black Han Sans';font-weight:400;font-size:28px}
+p.m{font-size:15px;line-height:1.45;opacity:.75}
+.btn{font-family:'Black Han Sans';font-size:21px;border:3px solid var(--ink);background:var(--pink);color:#fff;padding:12px 24px;border-radius:999px;cursor:pointer;box-shadow:0 6px 0 var(--ink);display:inline-block;margin-top:12px;transition:transform .08s,box-shadow .08s}
+.btn:active{transform:translateY(5px);box-shadow:0 1px 0 var(--ink)}
+.btn.alt{background:#fff;color:var(--ink)}
+.btn.sm{font-size:15px;padding:6px 14px;box-shadow:0 4px 0 var(--ink)}
+input{width:100%;font:inherit;font-size:20px;padding:12px 18px;border:3px solid var(--ink);border-radius:999px;background:#fff;outline:0;box-shadow:inset 0 3px 0 #0001}
+input:focus{border-color:var(--violet)}
+.cap{--c:var(--pink);width:58px;height:58px;border-radius:50%;border:3px solid var(--ink);background:linear-gradient(to bottom,var(--c) 50%,var(--white) 50%);position:relative;display:grid;place-items:center;font-size:14px;flex:none}
+.cap span{background:var(--white);border:2px solid var(--ink);border-radius:8px;padding:0 4px;line-height:1.25;font-size:13px;position:relative;z-index:1}
+.cap:after{content:"";position:absolute;left:9px;top:8px;width:12px;height:7px;border-radius:50%;background:#fff9;transform:rotate(-30deg)}
+.c0{--c:var(--pink)}.c1{--c:var(--mint)}.c2{--c:var(--blue)}.c3{--c:#ff9a2e}.c4{--c:var(--violet)}
+.dome{width:292px;height:292px;margin:14px auto 0;border-radius:50%;border:4px solid var(--ink);background:radial-gradient(circle at 30% 25%,#fff9,#fff2 40%,#ffffff40);position:relative;overflow:hidden}
+.dome .pile{position:absolute;inset:0}
+.dome .cap{position:absolute;margin:-29px 0 0 -29px}
+.base{width:300px;height:92px;margin:-6px auto 0;border:4px solid var(--ink);background:var(--violet);border-radius:18px 18px 28px 28px;position:relative;display:flex;align-items:center;justify-content:space-around;padding:0 18px}
+.knob{width:62px;height:62px;border-radius:50%;background:var(--white);border:4px solid var(--ink);position:relative;transition:transform 1.6s cubic-bezier(.4,0,.2,1)}
+.knob:before{content:"";position:absolute;left:50%;top:6px;bottom:6px;width:10px;margin-left:-5px;background:var(--ink);border-radius:4px}
+.slot{width:96px;height:46px;border:4px solid var(--ink);background:#150c36;border-radius:10px 10px 22px 22px;position:relative}
+.coin{font-size:13px;color:#fff;text-align:center;line-height:1.1}
+.shake .cap{animation:tumble .45s infinite alternate ease-in-out}
+.shake .cap:nth-child(odd){animation-duration:.33s;animation-direction:alternate-reverse}
+@keyframes tumble{0%{transform:translate(0,0) rotate(0)}100%{transform:translate(var(--dx),var(--dy)) rotate(var(--r))}}
+.dome.shake{animation:jolt .18s infinite}
+@keyframes jolt{50%{transform:translate(2px,-2px)}}
+.row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.tray{min-height:70px;border:3px dashed var(--ink);border-radius:20px;padding:10px;margin-top:14px;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;background:#fff6}
+.tray .cap{width:34px;height:34px;animation:pop .45s cubic-bezier(.3,2,.5,1)}
+.tray .cap:after{display:none}
+@keyframes pop{from{transform:translateY(-60px) scale(.2)}}
+.status{text-align:center;font-family:'Black Han Sans';font-size:24px;margin-top:14px;min-height:34px}
+.pill{background:#fff;border:3px solid var(--ink);border-radius:999px;padding:8px 16px;display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.badge{background:var(--ink);color:#fff;border-radius:999px;padding:2px 12px;font-size:14px}
+.big-cap{position:relative;width:170px;height:170px;margin:230px auto 0;cursor:pointer;animation:drop .9s cubic-bezier(.3,1,.4,1) both}
+@keyframes drop{0%{transform:translateY(-420px)}55%{transform:translateY(0)}70%{transform:translateY(-60px)}85%{transform:translateY(0)}92%{transform:translateY(-14px)}100%{transform:translateY(0)}}
+.half{position:absolute;left:0;width:170px;height:85px;border:4px solid var(--ink);transition:transform .6s cubic-bezier(.3,1.6,.5,1)}
+.half.top{top:0;border-radius:85px 85px 0 0;background:var(--pink);transform-origin:left bottom}
+.half.bot{bottom:0;border-radius:0 0 85px 85px;background:var(--white);border-top:0}
+.big-cap.wiggle{animation:wig .5s}
+@keyframes wig{20%{transform:rotate(-12deg)}40%{transform:rotate(10deg)}60%{transform:rotate(-8deg)}80%{transform:rotate(5deg)}}
+.big-cap.open .top{transform:translate(-50px,-90px) rotate(-40deg)}
+.big-cap.open .bot{transform:translateY(46px) rotate(8deg)}
+.slip{position:absolute;left:50%;top:40px;width:220px;margin-left:-110px;background:#fff;border:4px solid var(--ink);border-radius:14px;padding:12px;text-align:center;transform:translateY(60px) scale(.2);opacity:0;transition:all .7s cubic-bezier(.3,1.8,.5,1) .45s;z-index:-1}
+.big-cap.open .slip{transform:translateY(-215px) scale(1) rotate(-3deg);opacity:1;z-index:5}
+.slip small{display:block;font-size:14px;opacity:.7}
+.slip b{font-family:'Black Han Sans';font-weight:400;font-size:52px;line-height:1.1;color:var(--pink);-webkit-text-stroke:1.5px var(--ink)}
+.conf{position:absolute;top:-10px;width:10px;height:14px;border:2px solid var(--ink);animation:fall 2.4s ease-in forwards;z-index:9;border-radius:3px}
+@keyframes fall{to{transform:translateY(800px) rotate(720deg)}}
+.tbl .pill{padding:6px 10px}
+.tbl .arrow{font-family:'Black Han Sans';color:var(--pink)}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition-duration:.01s!important}}
+@media(max-width:560px){.phone{width:100%;max-width:390px}}
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<div class="phone"><div id="screen"></div></div>
+<script>
+const names=['민지','서준','하윤','도윤','지우','예은','시우','수아','현우','채원','지호','다은'];
+const order=[2,6,9,0,4,11,1,8,3,10,5,7];
+const to=i=>names[order[(order.indexOf(i)+1)%order.length]];
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const pos=i=>{const row=Math.floor(i/4),col=i%4;return[56+col*60+(row%2?30:0)*0+ (row==1?-4:row==2?8:0),190+row*-0]};
+function pile(shake){ // 돔 안 캡슐 배치(아래부터 쌓임)
+ return names.map((n,i)=>{const r=Math.floor(i/4),c=i%4;const x=62+c*56+(r%2?-16:10),y=232-r*50;
+  return`<div class="cap c${i%5}" style="left:${x}px;top:${y}px;--dx:${(Math.random()-.5)*150}px;--dy:${-Math.random()*150}px;--r:${(Math.random()-.5)*300}deg"><span>${n}</span></div>`}).join('')}
+const machine=(id,btn)=>`<div class="dome" id="${id}"><div class="pile">${pile()}</div></div>
+ <div class="base"><div class="knob" id="knob"></div><div class="slot"></div><div class="coin">참가<br>12명</div></div>`;
+const S={
+home:()=>`<h1>마니또<br>뽑기!</h1><p class="m" style="margin:14px 0 4px">돌려서 뽑으면 내 마니또 대상이 나와요.<br>본인과 관리자만 볼 수 있어요.</p>
+ <div class="dome" style="width:200px;height:200px;margin-top:10px"><div class="pile" style="transform:scale(.685);transform-origin:0 0">${pile()}</div></div>
+ <div class="base" style="width:220px;height:60px"><div class="knob" style="width:40px;height:40px"></div><div class="slot" style="width:70px;height:34px"></div></div>
+ <div style="margin-top:20px"><input value="3팀 송년회" placeholder="방 이름"></div>
+ <div style="text-align:center"><button class="btn" onclick="show('admin')">방 만들기</button></div>`,
+admin:()=>`<h2 class="t">3팀 송년회</h2><p class="m">🟢 방 열림 · 지금 12명이 기다려요</p>
+ <div class="pill" style="margin-top:12px"><span style="font-size:14px">manitto.vercel.app/#/j/e597b4</span><button class="btn sm alt" style="margin:0">복사</button></div>
+ ${machine('dm')}
+ <div style="text-align:center"><button class="btn" onclick="show('draw')">돌려서 배정하기!</button></div>`,
+wait:()=>`<h2 class="t">대기 중이에요</h2><p class="m">3팀 송년회 · 하윤님, 환영해요!</p>
+ <div class="dome" style="width:240px;height:240px"><div class="pile" style="transform:scale(.82);transform-origin:0 0">${pile()}</div></div>
+ <div class="base" style="width:250px;height:50px"><div class="slot" style="width:90px;height:30px"></div></div>
+ <div class="status" style="font-size:20px">관리자가 돌리면 캡슐이 나와요</div>
+ <div class="row">${names.map((n,i)=>`<span class="badge" style="${n=='하윤'?'background:var(--pink)':''}">${n}</span>`).join('')}</div>
+ <div style="text-align:center"><button class="btn alt sm" onclick="show('result')" style="margin-top:20px">(시안) 결과 도착</button></div>`,
+draw:()=>`<h2 class="t" style="text-align:center">쾅쾅 섞는 중!</h2>${machine('dm')}
+ <div class="status" id="st"></div><div class="tray" id="tray"></div>
+ <div style="text-align:center"><button class="btn alt sm" onclick="show('draw')">다시 보기</button> <button class="btn sm" onclick="show('adminResult')">결과 보기</button></div>`,
+result:()=>`<p class="m" style="text-align:center">하윤님의 캡슐이 나왔어요</p>
+ <div style="position:relative;height:520px"><div class="big-cap" id="bc" onclick="openCap()"><div class="half bot"></div><div class="slip"><small>내가 챙겨줄 사람</small><b>${to(2)}</b></div><div class="half top"></div></div></div>
+ <div class="status" id="hint" style="font-size:20px">캡슐을 톡! 눌러서 열어보세요</div>`,
+adminResult:()=>`<h2 class="t">전체 결과</h2><p class="m">누가 누구의 마니또인지 관리자만 볼 수 있어요.</p>
+ <div class="tbl" style="margin-top:12px">${names.map((n,i)=>`<div class="pill"><span class="cap c${i%5}" style="width:30px;height:30px"></span><b style="flex:1;margin-left:10px">${n}</b><span class="arrow">▶</span><b style="flex:1;text-align:right;color:var(--pink)">${to(i)}</b></div>`).join('')}</div>
+ <div style="text-align:center"><button class="btn sm">결과 복사</button> <button class="btn alt sm">처음부터</button></div>`
+};
+const FX={
+draw(){
+ const d=$('#dm'),k=$('#knob'),st=$('#st'),tray=$('#tray');
+ st.textContent='손잡이를 돌려요…';k.style.transform='rotate(1080deg)';
+ setTimeout(()=>{d.classList.add('shake');st.textContent='섞는 중…'},600);
+ setTimeout(()=>{d.classList.remove('shake');st.textContent='캡슐이 나와요!';
+  order.forEach((p,i)=>setTimeout(()=>{const c=document.createElement('div');c.className='cap c'+(i%5);tray.appendChild(c);if(i==order.length-1)setTimeout(()=>st.textContent='배정 완료! 12개 발송',300)},i*170))},3000);
+},
+adminResult(){}};
+function openCap(){const b=$('#bc');if(b.classList.contains('open'))return;b.classList.add('wiggle');
+ setTimeout(()=>{b.classList.remove('wiggle');b.classList.add('open');$('#hint').textContent='이 사람은 비밀로 해주세요!';
+ const c=['#ff5a8a','#2ee6b6','#3d7bff','#fffdf2','#6c3bff'];for(let i=0;i<50;i++){const s=document.createElement('i');s.className='conf';s.style.left=Math.random()*100+'%';s.style.background=c[i%5];s.style.animationDelay=Math.random()*.5+'s';s.style.animationDuration=(1.6+Math.random()*1.4)+'s';$('#screen').appendChild(s)}},520)}
+const labels={home:'1 홈',admin:'2 관리자 · 대기',wait:'3 참가자 · 대기',draw:'4 추첨 효과',result:'5 결과 공개',adminResult:'6 관리자 · 결과'};
+function show(k){$('#screen').innerHTML=S[k]();$$('nav button').forEach(b=>b.classList.toggle('on',b.dataset.k==k));$('#screen').scrollTop=0;FX[k]&&FX[k]()}
+$('#nav').innerHTML='<h2>시안 B · 캡슐 뽑기</h2>'+Object.keys(labels).map(k=>`<button data-k="${k}" onclick="show('${k}')">${labels[k]}</button>`).join('');
+show(new URLSearchParams(location.search).get('s')||'home');
+</script>
+</body>
+</html>

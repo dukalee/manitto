@@ -1,0 +1,405 @@
+'use strict';
+/* 마니또 — 방장 브라우저가 WebRTC(PeerJS) 호스트. 서버 코드 없음. (머신/효과음은 gacha.js) */
+const $app = document.getElementById('app');
+const $ = s => document.getElementById(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
+const rnd = n => { const a = new Uint32Array(1); const lim = 2 ** 32 - (2 ** 32 % n); do crypto.getRandomValues(a); while (a[0] >= lim); return a[0] % n; };
+const rf = () => rnd(1000) / 1000 - .5;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const store = {
+  get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+  del: k => localStorage.removeItem(k),
+};
+const peerId = room => 'manitto-' + room;
+const colOf = s => [...String(s)].reduce((a, c) => a + c.charCodeAt(0), 0) % 5;
+const copy = async (t, btn) => { try { await navigator.clipboard.writeText(t); } catch { prompt('복사하세요', t); } if (btn) { const o = btn.textContent; btn.textContent = '복사됨!'; setTimeout(() => btn.textContent = o, 1200); } };
+function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = rnd(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+/* ---------- 머신 / 효과 ---------- */
+let G = null;
+const killG = () => { if (G) { G.destroy(); G = null; } };
+const mount = (names, opts) => { killG(); G = new Gacha($('mhost'), names, opts); return G; };
+(() => { // 소리 켜기/끄기
+  const b = document.createElement('button'); b.className = 'snd'; b.setAttribute('aria-label', '효과음 켜기/끄기');
+  const paint = () => b.textContent = sfx.muted ? '🔇' : '🔊'; paint();
+  b.onclick = () => { sfx.toggle(); paint(); sfx.tick(); }; document.body.appendChild(b);
+})();
+function confetti(x, y, pal, count = 160) {
+  let cv = $('fx'); if (!cv) { cv = document.createElement('canvas'); cv.id = 'fx'; document.body.appendChild(cv); }
+  const dpr = Math.min(devicePixelRatio || 1, 2); cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  const g = cv.getContext('2d'); g.scale(dpr, dpr); const cols = pal || [...COLS, '#fffdf2', '#ffdf3d'];
+  const P = Array.from({ length: count }, () => { const a = -Math.PI / 2 + rf() * 2.6, v = 300 + rnd(750); return { x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, w: 6 + rnd(8), h: 8 + rnd(12), r: rnd(628) / 100, vr: rf() * 16, c: cols[rnd(cols.length)], s: rnd(3), life: 2.2 + rnd(1600) / 1000 }; });
+  const t0 = performance.now(); let last = t0;
+  const f = t => {
+    const dt = Math.min(.033, (t - last) / 1000); last = t; const age = (t - t0) / 1000; g.clearRect(0, 0, innerWidth, innerHeight); let alive = 0;
+    for (const p of P) {
+      if (age > p.life) continue; alive++; p.vy += 900 * dt; p.vx *= .992; p.x += p.vx * dt; p.y += p.vy * dt; p.r += p.vr * dt;
+      g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.globalAlpha = Math.min(1, (p.life - age) * 2); g.fillStyle = p.c; g.strokeStyle = '#1b1340'; g.lineWidth = 1.5;
+      if (p.s === 0) { g.beginPath(); g.arc(0, 0, p.w / 2, 0, 6.28); g.fill(); g.stroke(); }
+      else { g.scale(1, Math.abs(Math.cos(p.r * 2)) * .9 + .1); g.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); g.strokeRect(-p.w / 2, -p.h / 2, p.w, p.h); }
+      g.restore();
+    }
+    if (alive) requestAnimationFrame(f); else cv.remove();
+  };
+  requestAnimationFrame(f);
+}
+function rings(x, y) { for (let i = 0; i < 3; i++) setTimeout(() => { const r = document.createElement('i'); r.className = 'fx-ring'; r.style.left = x + 'px'; r.style.top = y + 'px'; document.body.appendChild(r); setTimeout(() => r.remove(), 900); }, i * 140); }
+async function playShuffle(st) { // 손잡이 → 흔들기 → 완료 (이름은 숨김)
+  const g = G; if (!g) return; const live = () => G === g && st.isConnected;
+  st.textContent = '손잡이를 돌려요…'; g.leds('fast'); g.hideNames(true); await g.autoTurn(1080, 1500); if (!live()) return;
+  st.textContent = '쾅쾅 섞는 중!'; g.shake(true); g.stir(1); sfx.rattle(); const iv = setInterval(() => { sfx.rattle(); vibrate30(); }, 420);
+  await sleep(2700); clearInterval(iv); if (!live()) return; g.shake(false); g.stir(0);
+  g.leds('win'); sfx.chime(); st.textContent = '섞기 완료!'; await sleep(1300); if (G === g) g.leds('');
+}
+const vibrate30 = () => { try { navigator.vibrate && navigator.vibrate(30); } catch { } };
+
+
+/* ---------- 마니또 관계도 이미지 (방장용 PNG) ---------- */
+async function saveCycleImage(room) {
+  await Promise.all([document.fonts.load('40px "Black Han Sans"'), document.fonts.load('30px Jua')]).catch(() => { });
+  const as = room.assignments, seen = new Set(), order = [];
+  for (const s of room.participants.map(p => p.name)) { let c = s; while (c && !seen.has(c)) { seen.add(c); order.push(c); c = as[c]; } }
+  const N = order.length, rn = N <= 12 ? 58 : N <= 20 ? 46 : N <= 30 ? 40 : 34, R = Math.max(330, N * (2 * rn + (N <= 12 ? 34 : 96)) / (2 * Math.PI));
+  const W = Math.ceil(2 * (R + rn + 70)), head = 190, H = W + head + 70, cx = W / 2, cy = head + W / 2 - 10;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+  const bg = g.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#fff3a8'); bg.addColorStop(.5, '#ffdf3d'); bg.addColorStop(1, '#ffcf1f'); g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#1b1340';
+  let tf = 64; g.font = `${tf}px "Black Han Sans", sans-serif`; while (g.measureText(room.name + ' 마니또').width > W - 120 && tf > 28) { tf -= 4; g.font = `${tf}px "Black Han Sans", sans-serif`; }
+  g.fillText(room.name + ' 마니또', W / 2, 84); g.globalAlpha = .75; g.font = '30px Jua, sans-serif'; g.fillText(`마니또 관계도 · ${N}명 · 화살표는 "챙겨줄 사람" 방향`, W / 2, 142); g.globalAlpha = 1;
+  const pos = {}; order.forEach((n, i) => { const a = -Math.PI / 2 + i / N * Math.PI * 2; pos[n] = [cx + Math.cos(a) * R, cy + Math.sin(a) * R]; });
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  order.forEach(n => { // 화살표
+    const t = as[n], A = pos[n], B = pos[t]; if (!B) return; const th = Math.atan2(B[1] - A[1], B[0] - A[0]), s = rn + 5, e = rn + 12;
+    const x1 = A[0] + Math.cos(th) * s, y1 = A[1] + Math.sin(th) * s, x2 = B[0] - Math.cos(th) * e, y2 = B[1] - Math.sin(th) * e;
+    g.strokeStyle = '#1b1340'; g.lineWidth = 5; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2 - Math.cos(th) * 8, y2 - Math.sin(th) * 8); g.stroke();
+    g.fillStyle = '#ff5a8a'; g.lineWidth = 4; g.beginPath(); g.moveTo(x2, y2); g.lineTo(x2 - Math.cos(th - .45) * 30, y2 - Math.sin(th - .45) * 30); g.lineTo(x2 - Math.cos(th + .45) * 30, y2 - Math.sin(th + .45) * 30); g.closePath(); g.fill(); g.stroke();
+  });
+  order.forEach((n, i) => { // 캡슐 노드
+    const [x, y] = pos[n]; g.save(); g.translate(x, y);
+    g.beginPath(); g.arc(0, 0, rn, Math.PI, 0); g.closePath(); g.fillStyle = COLS[i % 5]; g.fill();
+    g.beginPath(); g.arc(0, 0, rn, 0, Math.PI); g.closePath(); g.fillStyle = '#fffdf2'; g.fill();
+    g.lineWidth = 5; g.strokeStyle = '#1b1340'; g.beginPath(); g.arc(0, 0, rn - 2.5, 0, 6.2832); g.stroke(); g.beginPath(); g.moveTo(-rn, 0); g.lineTo(rn, 0); g.stroke();
+    g.fillStyle = '#ffffffb3'; g.beginPath(); g.ellipse(-rn * .42, -rn * .52, rn * .2, rn * .11, -.6, 0, 6.2832); g.fill();
+    let f = Math.round(rn * .5), t = n; g.font = `${f}px Jua, sans-serif`; const maxW = rn * 1.7;
+    while (g.measureText(t).width > maxW && f > 12) { f -= 1; g.font = `${f}px Jua, sans-serif`; }
+    while (g.measureText(t).width > maxW && t.length > 1) t = t.slice(0, -1);
+    if (t !== n) t += '…';
+    const w = g.measureText(t).width + 16, h = f * 1.5; g.fillStyle = '#fffdf2'; g.strokeStyle = '#1b1340'; g.lineWidth = 3.5; g.beginPath();
+    if (g.roundRect) g.roundRect(-w / 2, -h / 2, w, h, h / 2.2); else g.rect(-w / 2, -h / 2, w, h); g.fill(); g.stroke();
+    g.fillStyle = '#1b1340'; g.fillText(t, 0, 2); g.restore();
+  });
+  g.fillStyle = '#ffffff'; g.strokeStyle = '#1b1340'; g.lineWidth = 8; g.font = '84px "Black Han Sans", sans-serif'; g.strokeText('마니또', cx, cy - 14); g.fillText('마니또', cx, cy - 14);
+  g.fillStyle = '#1b1340'; g.font = '32px Jua, sans-serif'; g.fillText(`${N}명이 하나로 이어졌어요`, cx, cy + 50);
+  g.globalAlpha = .6; g.font = '26px Jua, sans-serif'; g.fillText('방장만 보는 결과예요. 다른 사람에게는 비밀!', W / 2, H - 34); g.globalAlpha = 1;
+  const d = new Date(), stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const blob = await new Promise(r => cv.toBlob(r, 'image/png')), a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = `${room.name.replace(/[\/:*?"<>|]/g, '_')}_마니또_${stamp}.png`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+let cleanup = () => { };
+function route() {
+  cleanup(); cleanup = () => { }; killG();
+  const [, kind, a] = location.hash.split('/');
+  if (kind === 'admin') return viewAdmin(a);
+  if (kind === 'j') return viewJoin(a);
+  viewHome();
+}
+addEventListener('hashchange', route);
+
+/* ---------- 홈 ---------- */
+function viewHome() {
+  const rooms = Object.keys(localStorage).filter(k => k.startsWith('manitto:admin:')).map(k => ({ id: k.slice(14), ...store.get(k) }));
+  $app.innerHTML = `<div class="cols"><div class="col-p">
+    <h1>마니또<br>뽑기!</h1><p class="m" style="margin-top:14px">돌려서 뽑으면 내 마니또 대상이 나와요.<br>본인과 방장만 볼 수 있어요.</p>
+    <div style="margin-top:24px"><input id="rn" placeholder="방 이름 (예: 3팀 송년회)" maxlength="30"></div>
+    <div class="center"><button class="btn big" id="mk">방 만들기</button></div>
+    ${rooms.length ? `<p class="m" style="margin:26px 0 8px">내가 만든 방</p>${rooms.map(r => `<div class="pill"><span class="nm">${esc(r.name)}</span><span style="white-space:nowrap"><a class="btn sm alt" href="#/admin/${r.id}" style="margin:0">열기</a> <button class="btn sm alt del" data-id="${r.id}" style="margin:0 0 0 6px">삭제</button></span></div>`).join('')}` : ''}
+    </div><div class="col-m"><div id="mhost"></div></div></div>`;
+  mount(['민지', '서준', '하윤', '도윤', '지우', '예은', '시우', '수아'], { max: 1.05 });
+  document.querySelectorAll('.del').forEach(b => b.onclick = () => { if (confirm('이 방을 삭제할까요? 배정 결과도 함께 지워집니다.')) { store.del('manitto:admin:' + b.dataset.id); viewHome(); } });
+  const mk = () => {
+    const name = $('rn').value.trim(); if (!name) { $('rn').focus(); return; }
+    const id = hex(5); // 초대 링크용 방 ID
+    store.set('manitto:admin:' + id, { name, participants: [], assignments: null });
+    location.hash = '#/admin/' + id;
+  };
+  $('mk').onclick = mk; $('rn').onkeydown = e => { if (e.key === 'Enter') mk(); };
+}
+
+/* ---------- 방장(호스트) ---------- */
+function viewAdmin(id) {
+  const key = 'manitto:admin:' + id, room = store.get(key);
+  if (!room) { $app.innerHTML = '<h2 class="t">방을 찾을 수 없어요</h2><p class="m">이 브라우저에서 만든 방이 아닙니다.</p><a class="btn sm alt" href="#/">홈으로</a>'; return; }
+  const invite = `${location.origin}${location.pathname}#/j/${id}`;
+  const online = new Map();
+  let reveal = false, status = '연결 중…', peer, dead = false, retry, animating = false;
+  const save = () => store.set(key, room);
+  const done = () => !!room.assignments;
+
+  const publicState = () => ({ t: 'state', room: room.name, list: room.participants.map(p => p.name), done: done() });
+  const send = (c, m) => { try { if (c.open) c.send(m); } catch { } };
+  const broadcast = () => online.forEach((c, tok) => room.participants.some(p => p.token === tok) ? send(c, publicState()) : send(c, { t: 'kicked' }));
+
+  function start() {
+    peer = new Peer(peerId(id));
+    peer.on('open', () => { status = '🟢 방 열림 — 참가자 접속 가능'; paintStatus(); });
+    peer.on('error', e => {
+      status = e.type === 'unavailable-id' ? '🟡 이전 연결이 정리되길 기다리는 중… (자동 재시도)' : '🔴 연결 오류: ' + e.type + ' (자동 재시도)';
+      paintStatus(); try { peer.destroy(); } catch { } if (!dead) retry = setTimeout(start, 4000);
+    });
+    peer.on('disconnected', () => { status = '🟡 중계 서버 재연결 중…'; paintStatus(); try { peer.reconnect(); } catch { } });
+    peer.on('connection', conn => {
+      let token = null;
+      conn.on('data', m => {
+        if (!m || typeof m.token !== 'string') return;
+        if (m.t === 'join') {
+          const name = String(m.name || '').trim().slice(0, 20);
+          let p = room.participants.find(x => x.token === m.token);
+          if (!p) {
+            if (done()) return send(conn, { t: 'err', msg: '이미 배정이 끝난 방입니다.' });
+            if (!name) return send(conn, { t: 'err', msg: '이름을 입력하세요.' });
+            if (room.participants.some(x => x.name === name)) return send(conn, { t: 'err', msg: '이미 사용 중인 이름이에요.', retryName: true });
+            p = { name, token: m.token, drawn: false }; room.participants.push(p); save();
+          }
+          token = p.token; online.set(token, conn);
+          send(conn, publicState()); paintList(); broadcast();
+        } else if (m.t === 'draw') {
+          const p = room.participants.find(x => x.token === m.token);
+          if (!p || !done() || !room.assignments[p.name]) return;
+          if (!p.drawn) { p.drawn = true; save(); paintList(); }
+          send(conn, { t: 'result', target: room.assignments[p.name] });
+        }
+      });
+      conn.on('close', () => { if (token && online.get(token) === conn) online.delete(token); paintList(); });
+    });
+  }
+
+  const paintStatus = () => { const e = $('st'); if (e) e.textContent = status; };
+  const names = () => room.participants.map(p => p.name);
+  function paintList() {
+    const e = $('list'); if (!e || animating) return;
+    if (G) G.setNames(names());
+    const n = room.participants.length;
+    const chip = (p, i) => done()
+      ? `<div class="chip"><span class="nm">${esc(p.name)}</span><span class="${reveal ? '' : 'blur'}">→ <b class="tgt">${esc(room.assignments[p.name] || '')}</b></span>${p.drawn ? '<i class="ok">✓</i>' : ''}</div>`
+      : `<div class="chip"><span class="dot ${p.token && online.has(p.token) ? 'on' : ''}"></span><span class="nm">${esc(p.name)}</span><button class="x rm" data-i="${i}" aria-label="${esc(p.name)} 삭제">×</button></div>`;
+    e.innerHTML = `<h2 class="t" style="font-size:20px;margin:6px 0 10px">${done() ? '배정 결과' : '대기실'} · ${n}명</h2>` +
+      (n ? `<div class="chips ${done() ? 'res' : ''}">${room.participants.map(chip).join('')}</div>` : '') +
+      `<div class="center">${done()
+        ? `<button id="rv" class="btn sm alt">${reveal ? '가리기' : '누가 누구의 마니또? (보기)'}</button> <button id="cr" class="btn sm alt">결과 복사</button> <button id="img" class="btn sm alt">관계도 이미지 저장</button> <button id="rs" class="btn sm alt">처음부터</button>`
+        : `<button id="go" class="btn big" ${n < 3 ? 'disabled' : ''}>돌려서 배정하기!</button>`}</div>`;
+    e.querySelectorAll('.rm').forEach(b => b.onclick = () => { room.participants.splice(+b.dataset.i, 1); save(); paintAll(); broadcast(); });
+    if ($('rv')) $('rv').onclick = () => { reveal = !reveal; paintList(); };
+    if ($('cr')) $('cr').onclick = ev => copy(`[${room.name}] 마니또 결과\n` + room.participants.map(p => `${p.name}님이 ${room.assignments[p.name]}님의 마니또`).join('\n'), ev.target);
+    if ($('img')) $('img').onclick = async ev => { const b = ev.target; b.disabled = true; try { await saveCycleImage(room); } finally { b.disabled = false; } };
+    if ($('rs')) $('rs').onclick = () => { if (confirm('배정을 지우고 대기실로 돌아갈까요?')) { room.assignments = null; room.participants.forEach(p => p.drawn = false); save(); reveal = false; paintAll(); broadcast(); } };
+    if ($('go')) $('go').onclick = runDraw;
+  }
+  async function runDraw() {
+    sfx.unlock(); sfx.coin();
+    const order = shuffle(names()), as = {};
+    order.forEach((n, i) => as[n] = order[(i + 1) % order.length]);
+    room.assignments = as; room.participants.forEach(p => p.drawn = false); save(); broadcast();
+    animating = true; if ($('addbox')) $('addbox').remove();
+    $('list').innerHTML = `<div class="status" id="ast"></div>`;
+    await playShuffle($('ast'));
+    animating = false; if (!dead && location.hash === '#/admin/' + id) paintAll();
+  }
+  function paintAll() {
+    if (animating) return;
+    $app.innerHTML = `<div class="cols admin ${done() ? 'nomach' : ''}">${done() ? '' : '<div class="col-m"><div id="mhost"></div></div>'}<div class="col-p">
+      <div id="ahead"><div style="display:flex;justify-content:space-between;align-items:center"><a class="btn sm alt" href="#/" style="margin:0">← 홈</a><button class="btn sm alt" id="close" style="margin:0">방 닫기</button></div><h2 class="t" style="margin-top:6px">${esc(room.name)}</h2><p class="m" id="st">${esc(status)}</p>
+      ${done() ? '' : `<div class="pill" style="margin-top:12px"><span class="nm" style="font-size:14px">${esc(invite)}</span><button class="btn sm" id="cpi" style="margin:0">초대 링크 복사</button></div>`}</div>
+      <div id="abody">${done() ? '' : `<div id="addbox"><div style="display:flex;gap:8px"><input id="mn" placeholder="앱을 못 쓰는 사람 이름 직접 추가" maxlength="20"><button class="btn sm alt" id="addm" style="margin:0;flex:none">추가</button></div><p class="err" id="er"></p></div>`}
+      <div id="list"></div></div></div></div>`;
+    if ($('mhost')) mount(names(), { max: 1.1 }); // 배정 완료 후에는 머신 없이 결과 목록만
+    $('close').onclick = () => {
+      if (!confirm('방을 닫을까요? 참가자 접속이 끊기고, 아직 뽑지 않은 사람은 뽑을 수 없어요. 방과 결과가 이 브라우저에서 삭제됩니다.')) return;
+      online.forEach(c => send(c, { t: 'closed' })); store.del(key); location.hash = '#/';
+    };
+    if (!done()) {
+      $('cpi').onclick = e => copy(invite, e.target);
+      const add = () => {
+        const n = $('mn').value.trim(); if (!n) return;
+        if (room.participants.some(p => p.name === n)) { $('er').textContent = '이미 있는 이름이에요.'; return; }
+        room.participants.push({ name: n, token: null }); save(); $('mn').value = ''; $('er').textContent = ''; paintList(); broadcast();
+      };
+      $('addm').onclick = add; $('mn').onkeydown = e => { if (e.key === 'Enter') add(); };
+    }
+    paintList();
+  }
+  paintAll(); start();
+  cleanup = () => { dead = true; clearTimeout(retry); try { peer && peer.destroy(); } catch { } };
+}
+
+/* ---------- 참가자 ---------- */
+function viewJoin(id) {
+  const key = 'manitto:user:' + id;
+  let u = store.get(key), peer, conn, dead = false, retry, phase, prevDone = null, pending = null, shuffling = false;
+  const V = { room: '마니또 방', list: [], err: '', conn: '연결 중…', col: null, rect: null };
+  const saveU = () => store.set(key, u);
+
+  function setPhase(p) { if (p !== phase) window.scrollTo(0, 0); phase = p; render(); }
+  function ensureStage() {
+    if ($('mhost') && G && $('pbody')) return;
+    $app.innerHTML = `<div class="solo center"><h2 class="t" id="ptitle"></h2><p class="m" id="psub"></p><div id="mhost" style="display:flex;justify-content:center;margin-top:8px"></div><div id="pbody"></div></div>`;
+    mount(V.list, { hf: .6, max: 1.05, hideNames: V.done });
+  }
+  function render() {
+    if (phase === 'capsule' || phase === 'opened') return showReveal(phase === 'opened');
+    ensureStage(); const T = $('ptitle'), S = $('psub'), B = $('pbody'); if (G) G.setNames(V.list);
+    B.style.order = phase === 'name' ? -1 : 0; // 이름 입력 때는 입력창을 머신 위로 (모바일에서 안 가려지게)
+    if (phase === 'name') {
+      T.textContent = '마니또 뽑기!'; S.textContent = V.room;
+      B.innerHTML = `<div style="margin-top:20px"><input id="nm" placeholder="내 이름" maxlength="20"></div><p class="err">${esc(V.err)}</p><button class="btn big" id="en">입장하기</button>`;
+      const go = () => { const n = $('nm').value.trim(); if (!n) return; sfx.unlock(); sfx.coin(); u = { name: n, token: hex(16), result: null, opened: false }; saveU(); V.err = ''; setPhase('wait'); connect(); };
+      $('en').onclick = go; $('nm').onkeydown = e => { if (e.key === 'Enter') go(); };
+    } else if (phase === 'wait') {
+      T.textContent = '대기 중이에요'; S.textContent = `${V.room} · ${u.name}님, 환영해요!`;
+      B.innerHTML = `<div class="row">${V.list.map(n => `<span class="badge ${n === u.name ? 'me' : ''}">${esc(n)}</span>`).join('')}</div>
+        <p class="m" style="margin-top:14px">${esc(V.conn)}</p><p class="err">${esc(V.err)}</p>`;
+    } else if (phase === 'shuffle') {
+      T.textContent = '쾅쾅 섞는 중!'; S.textContent = '';
+      B.innerHTML = `<div class="status" id="ast"></div>`;
+      if (!shuffling) { shuffling = true; playShuffle($('ast')).then(() => { shuffling = false; if (phase === 'shuffle' && !dead) setPhase('ready'); }); }
+    } else if (phase === 'ready') {
+      T.textContent = '내 차례예요!'; S.textContent = '손잡이를 직접 돌려 캡슐을 뽑아보세요';
+      B.innerHTML = `<button class="btn big" id="spin">돌려서 뽑기!</button><p class="err">${esc(V.err)}</p>`;
+      G.leds(''); G.enableKnob(onKnob);
+      $('spin').onclick = () => { if (G.busy || !G.ready) return; sfx.unlock(); G.autoTurn(360, 900).then(() => G.complete()); };
+    }
+  }
+  async function onKnob() {
+    V.err = ''; let tm;
+    const got = new Promise(res => { pending = { res }; });
+    const timeout = new Promise((_, rej) => { tm = setTimeout(() => rej(new Error('방장과 연결되지 않았어요. 잠시 후 다시 시도해주세요.')), 9000); });
+    try { conn.send({ t: 'draw', token: u.token }); } catch { }
+    try {
+      const [info] = await Promise.all([G.dispense(), Promise.race([got, timeout])]);
+      V.col = info ? info.col : rnd(5); u.col = V.col; saveU(); // 실제로 빠져나온 캡슐의 색을 그대로 유지 V.rect = info && info.el ? info.el.getBoundingClientRect() : null;
+      await sleep(300); setPhase('capsule');
+    } catch (e) { V.err = e.message; setPhase('ready'); }
+    clearTimeout(tm); pending = null;
+  }
+
+  /* 캡슐 열기(잡아당기기/탭) → 카드 → 복권처럼 긁어서 이름 확인 */
+  function showReveal(still) {
+    killG(); const col = V.col ?? u.col ?? colOf(u.result || u.name), target = u.result || '', rv = !!u.revealed;
+    const fs = Math.max(24, Math.min(56, Math.floor(240 / Math.max(1, [...target].length))));
+    $app.innerHTML = `<div class="reveal" id="rvp"><div class="rv-dim"></div><p class="m" id="rt">${esc(u.name)}님의 캡슐이 나왔어요</p>
+      <div class="rv-stage ${still ? 'open' : ''}" id="rs"><div class="rv-glow"></div><div class="rv-flash"></div><div class="rv-shadow"></div>
+      <div class="rv-cap c${col} ${still ? 'still open' : ''} ${rv ? 'revealed' : ''}" id="rc" style="--c:${COLS[col]}"><div class="rh bot"></div><div class="seam"></div>
+      <div class="card"><div class="card-in"><small>내가 챙겨줄 사람</small><div class="scr"><b style="font-size:${fs}px">${[...target].map((ch, i) => `<span style="--i:${i}">${esc(ch)}</span>`).join('')}</b>${rv ? '' : '<canvas id="foil"></canvas>'}</div></div></div><div class="rh top"></div></div></div>
+      <div class="status" id="hint" style="font-size:22px">${still ? (rv ? '' : '카드를 긁어서 이름을 확인하세요!') : '캡슐을 잡아당기거나 톡 눌러보세요'}</div>
+      <button class="btn sm alt" id="skip" style="display:none">한 번에 보기</button></div>`;
+    if (still) { if (!rv) { initFoil(); $('skip').style.display = ''; } return; }
+    initFoil(); // 코팅은 캡슐이 열리기 전에 미리 덮어둔다 (카드가 나타나는 순간에도 이름이 안 보이게)
+    const el = $('rc'), top = el.querySelector('.top'), bot = el.querySelector('.bot'), seam = el.querySelector('.seam');
+    if (V.rect) { // 배출구에서 나온 캡슐이 커지며 가운데로 (FLIP)
+      const r = el.getBoundingClientRect(), f = V.rect;
+      el.animate([{ transform: `translate(${f.left + f.width / 2 - (r.left + r.width / 2)}px,${f.top + f.height / 2 - (r.top + r.height / 2)}px) scale(${f.width / r.width})` }, { transform: 'none' }], { duration: 850, easing: 'cubic-bezier(.2,1.25,.3,1)' });
+      V.rect = null;
+    } else el.classList.add('drop');
+    let d = null;
+    const reset = () => { [top, bot, el].forEach(x => { x.style.transition = ''; x.style.transform = ''; }); seam.style.opacity = ''; };
+    el.onpointerdown = e => { sfx.unlock(); el.setPointerCapture(e.pointerId); d = { x: e.clientX, y: e.clientY, m: 0, tick: 0 }; el.classList.add('grabbing'); };
+    el.onpointermove = e => {
+      if (!d) return; const m = Math.hypot(e.clientX - d.x, e.clientY - d.y); d.m = m; const p = Math.min(m, 90);
+      top.style.transition = bot.style.transition = 'none'; top.style.transform = `translate(${-p * .22}px,${-p * .9}px) rotate(${-p * .16}deg)`; bot.style.transform = `translateY(${p * .35}px)`;
+      el.style.transform = `translateX(${rf() * Math.min(m, 40) * .22}px)`; seam.style.opacity = Math.min(1, p / 50);
+      if (m - d.tick > 18) { d.tick = m; sfx.tick(); try { navigator.vibrate && navigator.vibrate(6); } catch { } }
+      if (m >= 90) { d = null; el.classList.remove('grabbing'); reset(); openCap(); }
+    };
+    el.onpointerup = el.onpointercancel = () => {
+      if (!d) return; const m = d.m; d = null; el.classList.remove('grabbing'); reset();
+      if (m < 8) { el.classList.add('wiggle', 'shiver'); sfx.rattle(); setTimeout(() => { el.classList.remove('wiggle', 'shiver'); openCap(); }, 560); }
+    };
+  }
+  function openCap() {
+    const el = $('rc'); if (!el || el.classList.contains('open')) return;
+    el.classList.remove('drop', 'wiggle', 'shiver'); el.onpointerdown = el.onpointermove = el.onpointerup = el.onpointercancel = null; sfx.crack(); try { navigator.vibrate && navigator.vibrate(30); } catch { }
+    el.classList.add('open'); $('rs').classList.add('open');
+    const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    setTimeout(() => { sfx.pop(); confetti(cx, cy, null, 46); rings(cx, cy); try { navigator.vibrate && navigator.vibrate([40, 30, 60]); } catch { } $('hint').textContent = '카드를 손가락으로 긁어보세요!'; }, 160);
+    setTimeout(() => { const sk = $('skip'); if (sk && !u.revealed) sk.style.display = ''; }, 1300);
+    u.opened = true; saveU(); phase = 'opened';
+  }
+  /* 복권 긁기: 은박 코팅 캔버스를 지워 가며 이름을 드러낸다 */
+  function initFoil() {
+    const cv = $('foil'); if (!cv || cv.dataset.on) return; cv.dataset.on = 1;
+    const w = cv.parentElement.offsetWidth, h = cv.parentElement.offsetHeight, dpr = Math.min(devicePixelRatio || 1, 2);
+    cv.width = w * dpr; cv.height = h * dpr; const g = cv.getContext('2d'); g.scale(dpr, dpr);
+    const gr = g.createLinearGradient(0, 0, w, h); gr.addColorStop(0, '#aeb4c6'); gr.addColorStop(.3, '#f4f6fb'); gr.addColorStop(.62, '#b9bfd2'); gr.addColorStop(1, '#eceff7'); g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.globalAlpha = .28; g.strokeStyle = '#fff'; g.lineWidth = 2; for (let x = -h; x < w; x += 11) { g.beginPath(); g.moveTo(x, h); g.lineTo(x + h, 0); g.stroke(); } g.globalAlpha = 1;
+    for (let i = 0; i < 110; i++) { g.fillStyle = `rgba(255,255,255,${.3 + rnd(60) / 100})`; g.fillRect(rnd(w), rnd(h), 1 + rnd(2), 1 + rnd(2)); }
+    g.lineWidth = 3; g.strokeStyle = '#1b134033'; g.strokeRect(1.5, 1.5, w - 3, h - 3);
+    let touched = false; const T = '여기를 긁어보세요!', FONT = '900 25px "Noto Sans KR", "Malgun Gothic", sans-serif';
+    const label = () => { if (touched) return; g.save(); g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = FONT; g.fillStyle = '#ffffffb0'; g.fillText(T, w / 2 + 1, h / 2 + 2); g.fillStyle = '#7b839a'; g.fillText(T, w / 2, h / 2); g.restore(); };
+    (document.fonts ? document.fonts.load(FONT, T).catch(() => { }) : Promise.resolve()).then(label); // 한글 전체 글리프가 있는 글꼴을 로드한 뒤 그린다
+    $('skip').onclick = () => finish();
+    let down = false, last = null, tS = 0, tV = 0, tC = 0, done = false;
+    const pt = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * (w / r.width), y: (e.clientY - r.top) * (h / r.height) }; };
+    const stroke = (a, b) => { g.globalCompositeOperation = 'destination-out'; g.strokeStyle = '#000'; g.globalAlpha = 1; g.lineWidth = 34; g.lineCap = g.lineJoin = 'round'; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.globalCompositeOperation = 'source-over'; };
+    const check = () => {
+      if (done) return; const dd = g.getImageData(0, 0, cv.width, cv.height).data; let c = 0, n = 0;
+      for (let i = 3; i < dd.length; i += 64) { n++; if (dd[i] < 40) c++; }
+      if (c / n > .5) finish();
+    };
+    const finish = () => { if (done) return; done = true; cv.onpointerdown = cv.onpointermove = null; revealName(); };
+    cv.onpointerdown = e => { touched = true; sfx.unlock(); cv.setPointerCapture(e.pointerId); down = true; last = pt(e); stroke(last, last); sfx.scratch(); };
+    cv.onpointermove = e => {
+      if (!down) return; const p = pt(e); stroke(last, p); last = p; const t = performance.now();
+      if (t - tS > 45) { tS = t; sfx.scratch(); } if (t - tV > 140) { tV = t; try { navigator.vibrate && navigator.vibrate(3); } catch { } } if (t - tC > 130) { tC = t; check(); }
+    };
+    cv.onpointerup = cv.onpointercancel = () => { down = false; check(); };
+  }
+  function revealName() {
+    const el = $('rc'); if (!el || el.classList.contains('revealed')) return;
+    el.classList.add('revealed'); $('skip').style.display = 'none'; u.revealed = true; saveU();
+    const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    sfx.pop(); setTimeout(() => sfx.chime(), 120); confetti(cx, cy); rings(cx, cy); try { navigator.vibrate && navigator.vibrate([40, 30, 90]); } catch { }
+    $('hint').textContent = '';
+  }
+
+  function onState(m) {
+    V.room = m.room; V.list = m.list; V.err = ''; V.done = m.done;
+    const was = prevDone; prevDone = m.done;
+    if (!m.done) {
+      if (G) G.hideNames(false);
+      if (u.result || u.opened) { u.result = null; u.opened = false; u.revealed = false; u.col = null; saveU(); }
+      if (phase !== 'wait') setPhase('wait'); else render();
+    } else if (u.opened) { if (phase !== 'opened') setPhase('opened'); }
+    else if (['shuffle', 'ready', 'capsule'].includes(phase)) { /* 진행 중 화면 유지 */ }
+    else if (was === false) setPhase('shuffle');
+    else setPhase(u.result ? 'capsule' : 'ready');
+  }
+
+  function connect() {
+    try { peer && peer.destroy(); } catch { }
+    V.conn = '방장에게 연결 중…'; if (phase === 'wait') render();
+    peer = new Peer();
+    peer.on('open', () => {
+      conn = peer.connect(peerId(id), { reliable: true });
+      conn.on('open', () => { V.conn = '🟢 연결됨'; conn.send({ t: 'join', name: u.name, token: u.token }); if (phase === 'wait') render(); });
+      conn.on('data', m => {
+        if (m.t === 'state') onState(m);
+        else if (m.t === 'result') { u.result = m.target; saveU(); if (pending) pending.res(); }
+        else if (m.t === 'err') { V.err = m.msg; if (m.retryName) { u = null; store.del(key); dead = true; setPhase('name'); return; } if (phase === 'wait') render(); }
+        else if (m.t === 'closed') { dead = true; if (!u.opened) { killG(); $app.innerHTML = '<div class="solo center"><h2 class="t">방이 닫혔어요</h2><p class="m">방장이 방을 닫았어요.</p><a class="btn sm alt" href="#/">홈으로</a></div>'; } }
+        else if (m.t === 'kicked') { u = null; store.del(key); dead = true; V.err = '방장이 방에서 내보냈어요.'; setPhase('name'); }
+      });
+      conn.on('close', () => { if (!dead) { V.conn = '🟡 연결이 끊겼어요. 다시 연결 중…'; if (phase === 'wait') render(); retry = setTimeout(connect, 3000); } });
+    });
+    peer.on('error', e => {
+      V.conn = e.type === 'peer-unavailable' ? '🟡 방장이 아직 방을 열지 않았어요. 자동으로 다시 시도합니다…' : '🔴 연결 오류: ' + e.type + ' (재시도 중)';
+      if (phase === 'wait') render(); if (!dead) retry = setTimeout(connect, 3000);
+    });
+  }
+
+  if (!u) setPhase('name');
+  else { if (u.opened) setPhase('opened'); else { setPhase('wait'); } connect(); }
+  cleanup = () => { dead = true; clearTimeout(retry); try { peer && peer.destroy(); } catch { } };
+}
+
+route();
