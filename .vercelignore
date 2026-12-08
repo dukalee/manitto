@@ -1,3 +1,6 @@
 .playwright-mcp
 design
 .git
+.env
+.env.*
+*.local
