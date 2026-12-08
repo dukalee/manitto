@@ -154,12 +154,26 @@ async function renderResultImage(name, target, col, room) {
   const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
   return new File([blob], 'manitto.png', { type: 'image/png' }); // 파일명 고정: 다운로드 폴더에 manitto.png 로 저장 (같은 이름이 있으면 브라우저가 manitto (1).png 로 자동 구분)
 }
-async function saveImageFile(file) {
-  const mobile = matchMedia('(pointer: coarse)').matches; // 스마트폰/태블릿: 공유 시트의 '이미지 저장'(iOS: 사진에 저장)으로 갤러리에 저장
-  if (mobile && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return 'shared'; } catch (e) { if (e && e.name === 'AbortError') return 'cancel'; /* 공유 실패 → 다운로드로 */ }
-  }
+function triggerDownload(file) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+// 스마트폰(안드로이드/iOS, 카카오톡 등 앱 내장 브라우저 포함): 파일 다운로드·공유가 막히거나 '지원하지 않는 형식'이 될 수 있어,
+// 이미지를 화면에 직접 보여주고 길게 눌러 저장(어느 브라우저에서나 동작)하게 한다. 공유 시트는 보조 버튼.
+function showImageViewer(file) {
+  const url = URL.createObjectURL(file), d = document.createElement('div'); d.className = 'modal'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  d.innerHTML = `<div class="modal-box" style="max-height:94vh;overflow:auto;padding:16px"><p class="m" style="margin:0 0 10px"><b>이미지를 길게 눌러 \'사진에 저장\' / \'이미지 저장\'을 선택하세요</b></p>
+    <img src="${url}" alt="마니또 결과 이미지" style="width:100%;max-height:60vh;object-fit:contain;border-radius:12px;-webkit-touch-callout:default;-webkit-user-select:auto;user-select:auto">
+    ${canShare ? '<button class="btn sm" id="vsh" style="margin:12px 4px 0">공유로 저장</button>' : ''}<button class="btn sm alt" id="vdl" style="margin:12px 4px 0">다운로드</button><button class="btn sm alt" id="vcl" style="margin:12px 4px 0">닫기</button></div>`;
+  document.body.appendChild(d);
+  const close = () => { d.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
+  d.querySelector('#vcl').onclick = close;
+  d.querySelector('#vdl').onclick = () => triggerDownload(file);
+  const sh = d.querySelector('#vsh'); if (sh) sh.onclick = async () => { try { await navigator.share({ files: [file] }); } catch { } };
+}
+async function saveImageFile(file) {
+  if (matchMedia('(pointer: coarse)').matches) { showImageViewer(file); return 'viewer'; }
+  triggerDownload(file); // PC: 브라우저 기본 다운로드 폴더에 manitto.png
   return 'download';
 }
 
@@ -184,7 +198,12 @@ function viewHome() {
     ${rooms.length ? `<p class="m" style="margin:26px 0 8px">내가 만든 방</p>${rooms.map(r => `<div class="pill"><span class="nm">${esc(r.name)}</span><span style="white-space:nowrap"><a class="btn sm alt" href="#/admin/${r.id}" style="margin:0">열기</a> <button class="btn sm alt del" data-id="${r.id}" style="margin:0 0 0 6px">삭제</button></span></div>`).join('')}` : ''}
     </div><div class="col-m"><div id="mhost"></div></div></div>`;
   mount(['민지', '서준', '하윤', '도윤', '지우', '예은', '시우', '수아'], { max: 1.05 });
-  document.querySelectorAll('.del').forEach(b => b.onclick = () => { if (confirm('이 방을 삭제할까요? 배정 결과도 함께 지워집니다.')) { store.del('manitto:admin:' + b.dataset.id); viewHome(); } });
+  document.querySelectorAll('.del').forEach(b => b.onclick = () => {
+    if (!confirm('이 방을 삭제할까요? 배정 결과도 함께 지워지고, 접속 중인 참가자는 방에서 나가요.')) return;
+    const hh = getHost(b.dataset.id);
+    if (hh) { b.disabled = true; hostClose(hh, () => { if (!location.hash || location.hash === '#/') viewHome(); }); } // 접속 중인 참가자에게 알린 뒤 닫는다
+    else { store.del('manitto:admin:' + b.dataset.id); viewHome(); }
+  });
   const mk = () => {
     const name = $('rn').value.trim(); if (!name) { $('rn').focus(); return; }
     const id = hex(5); // 초대 링크용 방 ID
@@ -194,65 +213,81 @@ function viewHome() {
   $('mk').onclick = mk; $('rn').onkeydown = e => { if (e.key === 'Enter') mk(); };
 }
 
+/* ---------- 방장 엔진: 화면(view)과 분리해, 탭이 열려 있는 동안 방별 연결(peer)을 계속 유지한다 ----------
+   다른 방을 열거나 홈으로 가도 참가자 연결이 끊기지 않고, 방을 닫으면 peer 를 유지한 채 'gone' 으로만 응답한다. */
+const hosts = new Map(); // roomId -> { id, key, room, online, peer, status, retry, closed, ui }
+const hostSave = h => store.set(h.key, h.room);
+const hostDone = h => !!h.room.assignments;
+const hostPublicState = h => ({ t: 'state', room: h.room.name, list: h.room.participants.map(p => p.name), done: hostDone(h) });
+const hostSend = (c, m) => { try { if (c.open) c.send(m); } catch { } };
+const hostBroadcast = h => h.online.forEach((c, tok) => h.room.participants.some(p => p.token === tok) ? hostSend(c, hostPublicState(h)) : hostSend(c, { t: 'kicked' }));
+function getHost(id) {
+  const ex = hosts.get(id); if (ex) return ex.closed ? null : ex;
+  const key = 'manitto:admin:' + id, room = store.get(key); if (!room) return null;
+  const h = { id, key, room, online: new Map(), peer: null, status: '연결 중…', retry: null, closed: false, ui: null };
+  hosts.set(id, h); hostStart(h); return h;
+}
+function hostStart(h) {
+  clearTimeout(h.retry); try { h.peer && h.peer.destroy(); } catch { }
+  const me = h.peer = new Peer(peerId(h.id), PEER_OPTS), ui = () => h.ui;
+  me.on('open', () => { if (h.peer !== me) return; h.status = '🟢 방 열림 — 참가자 접속 가능'; ui() && ui().paintStatus(); });
+  me.on('error', e => {
+    if (h.peer !== me) return;
+    // 참가자 한 명의 연결 실패(webrtc 등)로 방 전체를 끊지 않는다 — 치명적인 오류일 때만 다시 연다
+    if (!FATAL_PEER_ERRORS.includes(e.type)) return;
+    h.status = e.type === 'unavailable-id' ? '🟡 이전 연결이 정리되길 기다리는 중… (자동 재시도)' : '🔴 연결 오류: ' + e.type + ' (자동 재시도)';
+    ui() && ui().paintStatus(); try { me.destroy(); } catch { } h.retry = setTimeout(() => hostStart(h), 4000);
+  });
+  me.on('close', () => { if (h.peer !== me) return; h.status = '🟡 방을 다시 여는 중…'; ui() && ui().paintStatus(); clearTimeout(h.retry); h.retry = setTimeout(() => hostStart(h), 2000); });
+  me.on('disconnected', () => { if (h.peer !== me) return; h.status = '🟡 중계 서버 재연결 중…'; ui() && ui().paintStatus(); try { me.reconnect(); } catch { } });
+  me.on('connection', conn => {
+    let token = null;
+    conn.on('error', () => { });
+    if (h.closed) { conn.on('open', () => hostSend(conn, { t: 'gone' })); conn.on('data', () => hostSend(conn, { t: 'gone' })); return; }
+    conn.on('data', m => {
+      if (!m || typeof m.token !== 'string') return;
+      if (m.t === 'hello') return hostSend(conn, { t: 'hi' }); // 방이 열려 있는지 확인(입장 전)
+      if (m.t === 'ping') return hostSend(conn, { t: 'pong' });
+      const room = h.room;
+      if (m.t === 'join') {
+        const name = String(m.name || '').trim().slice(0, 20);
+        let p = room.participants.find(x => x.token === m.token);
+        if (!p) {
+          if (hostDone(h)) return hostSend(conn, { t: 'err', msg: '이미 배정이 끝난 방입니다.' });
+          if (!name) return hostSend(conn, { t: 'err', msg: '이름을 입력하세요.' });
+          if (room.participants.some(x => x.name === name)) return hostSend(conn, { t: 'err', msg: '이미 사용 중인 이름이에요.', retryName: true });
+          p = { name, token: m.token, drawn: false }; room.participants.push(p); hostSave(h);
+        }
+        token = p.token; h.online.set(token, conn);
+        hostSend(conn, hostPublicState(h)); ui() && ui().paintList(); hostBroadcast(h);
+      } else if (m.t === 'draw') {
+        const p = room.participants.find(x => x.token === m.token);
+        if (!p || !hostDone(h) || !room.assignments[p.name]) return;
+        if (!p.drawn) { p.drawn = true; hostSave(h); ui() && ui().paintList(); }
+        hostSend(conn, { t: 'result', target: room.assignments[p.name] });
+      }
+    });
+    conn.on('close', () => { if (token && h.online.get(token) === conn) h.online.delete(token); ui() && ui().paintList(); });
+  });
+}
+function hostClose(h, after) { // 방 닫기: 참가자에게 closed 를 보내고, 도착할 시간을 준 뒤 정리. peer 는 destroy 하지 않고 유지 — 이후 접속자에게 'gone' 으로 응답
+  h.online.forEach(c => hostSend(c, { t: 'closed' }));
+  setTimeout(() => { h.closed = true; h.online.forEach(c => { try { c.close(); } catch { } }); h.online.clear(); store.del(h.key); after && after(); }, 600);
+}
+const hostWake = h => { if (!h.peer) return; if (h.peer.destroyed) hostStart(h); else if (h.peer.disconnected) { try { h.peer.reconnect(); } catch { } } }; // 절전/네트워크 전환 후 복구
+const hostWakeAll = () => hosts.forEach(h => hostWake(h));
+addEventListener('online', hostWakeAll); document.addEventListener('visibilitychange', () => { if (!document.hidden) hostWakeAll(); });
+
 /* ---------- 방장(호스트) ---------- */
 function viewAdmin(id) {
-  const key = 'manitto:admin:' + id, room = store.get(key);
-  if (!room) { $app.innerHTML = '<h2 class="t">방을 찾을 수 없어요</h2><p class="m">이 브라우저에서 만든 방이 아닙니다.</p><a class="btn sm alt" href="#/">홈으로</a>'; return; }
+  const h = getHost(id);
+  if (!h) { $app.innerHTML = '<h2 class="t">방을 찾을 수 없어요</h2><p class="m">이 브라우저에서 만든 방이 아닙니다.</p><a class="btn sm alt" href="#/">홈으로</a>'; return; }
+  const room = h.room, online = h.online;
   const invite = `${location.origin}${location.pathname}#/j/${id}`;
-  const online = new Map();
-  let reveal = false, status = '연결 중…', peer, dead = false, retry, animating = false;
-  const save = () => store.set(key, room);
+  let reveal = false, dead = false, animating = false;
   const done = () => !!room.assignments;
 
-  const publicState = () => ({ t: 'state', room: room.name, list: room.participants.map(p => p.name), done: done() });
-  const send = (c, m) => { try { if (c.open) c.send(m); } catch { } };
-  const broadcast = () => online.forEach((c, tok) => room.participants.some(p => p.token === tok) ? send(c, publicState()) : send(c, { t: 'kicked' }));
-
-  let closedFlag = false; // 방을 닫은 뒤에도 연결(peer)을 유지해, 이후 접속자에게 'gone'(닫힌 방)이라고 즉시 알려 준다
-  function start() {
-    if (dead) return; clearTimeout(retry); try { peer && peer.destroy(); } catch { }
-    const me = peer = new Peer(peerId(id), PEER_OPTS);
-    me.on('open', () => { if (peer !== me) return; status = '🟢 방 열림 — 참가자 접속 가능'; paintStatus(); });
-    me.on('error', e => {
-      if (peer !== me) return;
-      // 참가자 한 명의 연결 실패(webrtc 등)로 방 전체를 끊지 않는다 — 치명적인 오류일 때만 다시 연다
-      if (!FATAL_PEER_ERRORS.includes(e.type)) return;
-      status = e.type === 'unavailable-id' ? '🟡 이전 연결이 정리되길 기다리는 중… (자동 재시도)' : '🔴 연결 오류: ' + e.type + ' (자동 재시도)';
-      paintStatus(); try { me.destroy(); } catch { } if (!dead) retry = setTimeout(start, 4000);
-    });
-    me.on('close', () => { if (peer !== me || dead) return; status = '🟡 방을 다시 여는 중…'; paintStatus(); clearTimeout(retry); retry = setTimeout(start, 2000); });
-    me.on('disconnected', () => { if (peer !== me) return; status = '🟡 중계 서버 재연결 중…'; paintStatus(); try { me.reconnect(); } catch { } });
-    me.on('connection', conn => {
-      let token = null;
-      conn.on('error', () => { });
-      if (closedFlag) { conn.on('open', () => send(conn, { t: 'gone' })); conn.on('data', () => send(conn, { t: 'gone' })); return; }
-      conn.on('data', m => {
-        if (!m || typeof m.token !== 'string') return;
-        if (m.t === 'hello') return send(conn, { t: 'hi' }); // 방이 열려 있는지 확인(입장 전)
-        if (m.t === 'ping') return send(conn, { t: 'pong' });
-        if (m.t === 'join') {
-          const name = String(m.name || '').trim().slice(0, 20);
-          let p = room.participants.find(x => x.token === m.token);
-          if (!p) {
-            if (done()) return send(conn, { t: 'err', msg: '이미 배정이 끝난 방입니다.' });
-            if (!name) return send(conn, { t: 'err', msg: '이름을 입력하세요.' });
-            if (room.participants.some(x => x.name === name)) return send(conn, { t: 'err', msg: '이미 사용 중인 이름이에요.', retryName: true });
-            p = { name, token: m.token, drawn: false }; room.participants.push(p); save();
-          }
-          token = p.token; online.set(token, conn);
-          send(conn, publicState()); paintList(); broadcast();
-        } else if (m.t === 'draw') {
-          const p = room.participants.find(x => x.token === m.token);
-          if (!p || !done() || !room.assignments[p.name]) return;
-          if (!p.drawn) { p.drawn = true; save(); paintList(); }
-          send(conn, { t: 'result', target: room.assignments[p.name] });
-        }
-      });
-      conn.on('close', () => { if (token && online.get(token) === conn) online.delete(token); paintList(); });
-    });
-  }
-
-  const paintStatus = () => { const e = $('st'); if (e) e.textContent = status; };
+  const paintStatus = () => { const e = $('st'); if (e) e.textContent = h.status; };
   const names = () => room.participants.map(p => p.name);
   function paintList() {
     const e = $('list'); if (!e || animating) return;
@@ -266,18 +301,18 @@ function viewAdmin(id) {
       `<div class="center">${done()
         ? `<button id="rv" class="btn sm alt">${reveal ? '가리기' : '누가 누구의 마니또? (보기)'}</button> <button id="cr" class="btn sm alt">결과 복사</button> <button id="img" class="btn sm alt">관계도 이미지 저장</button> <button id="rs" class="btn sm alt">처음부터</button>`
         : `<button id="go" class="btn big" ${n < 3 ? 'disabled' : ''}>돌려서 배정하기!</button>`}</div>`;
-    e.querySelectorAll('.rm').forEach(b => b.onclick = () => { room.participants.splice(+b.dataset.i, 1); save(); paintAll(); broadcast(); });
+    e.querySelectorAll('.rm').forEach(b => b.onclick = () => { room.participants.splice(+b.dataset.i, 1); hostSave(h); paintAll(); hostBroadcast(h); });
     if ($('rv')) $('rv').onclick = () => { reveal = !reveal; paintList(); };
     if ($('cr')) $('cr').onclick = ev => copy(`[${room.name}] 마니또 결과\n` + room.participants.map(p => `${p.name}님이 ${room.assignments[p.name]}님의 마니또`).join('\n'), ev.target);
     if ($('img')) $('img').onclick = async ev => { const b = ev.target; b.disabled = true; try { await saveCycleImage(room); } finally { b.disabled = false; } };
-    if ($('rs')) $('rs').onclick = () => { if (confirm('배정을 지우고 대기실로 돌아갈까요?')) { room.assignments = null; room.participants.forEach(p => p.drawn = false); save(); reveal = false; paintAll(); broadcast(); } };
+    if ($('rs')) $('rs').onclick = () => { if (confirm('배정을 지우고 대기실로 돌아갈까요?')) { room.assignments = null; room.participants.forEach(p => p.drawn = false); hostSave(h); reveal = false; paintAll(); hostBroadcast(h); } };
     if ($('go')) $('go').onclick = runDraw;
   }
   async function runDraw() {
     sfx.unlock(); sfx.coin();
     const order = shuffle(names()), as = {};
     order.forEach((n, i) => as[n] = order[(i + 1) % order.length]);
-    room.assignments = as; room.participants.forEach(p => p.drawn = false); save(); broadcast();
+    room.assignments = as; room.participants.forEach(p => p.drawn = false); hostSave(h); hostBroadcast(h);
     animating = true; if ($('addbox')) $('addbox').remove();
     $('list').innerHTML = `<div class="status" id="ast"></div>`;
     await playShuffle($('ast'));
@@ -286,36 +321,29 @@ function viewAdmin(id) {
   function paintAll() {
     if (animating) return;
     $app.innerHTML = `<div class="cols admin ${done() ? 'nomach' : ''}">${done() ? '' : '<div class="col-m"><div id="mhost"></div></div>'}<div class="col-p">
-      <div id="ahead"><div style="display:flex;justify-content:space-between;align-items:center"><a class="btn sm alt" href="#/" style="margin:0">← 홈</a><button class="btn sm alt" id="close" style="margin:0">방 닫기</button></div><h2 class="t" style="margin-top:6px">${esc(room.name)}</h2><p class="m" id="st">${esc(status)}</p>
+      <div id="ahead"><div style="display:flex;justify-content:space-between;align-items:center"><a class="btn sm alt" href="#/" style="margin:0">← 홈</a><button class="btn sm alt" id="close" style="margin:0">방 닫기</button></div><h2 class="t" style="margin-top:6px">${esc(room.name)}</h2><p class="m" id="st">${esc(h.status)}</p>
       ${done() ? '' : `<div class="pill" style="margin-top:12px"><span class="nm" style="font-size:14px">${esc(invite)}</span><button class="btn sm" id="cpi" style="margin:0">초대 링크 복사</button></div>`}</div>
       <div id="abody">${done() ? '' : `<div id="addbox"><div style="display:flex;gap:8px"><input id="mn" placeholder="앱을 못 쓰는 사람 이름 직접 추가" maxlength="20"><button class="btn sm alt" id="addm" style="margin:0;flex:none">추가</button></div><p class="err" id="er"></p></div>`}
       <div id="list"></div></div></div></div>`;
     if ($('mhost')) mount(names(), { max: 1.1 }); // 배정 완료 후에는 머신 없이 결과 목록만
     $('close').onclick = () => {
       if (!confirm('방을 닫을까요? 참가자 접속이 끊기고, 아직 뽑지 않은 사람은 뽑을 수 없어요. 방과 결과가 이 브라우저에서 삭제됩니다.')) return;
-      const btn = $('close'); btn.disabled = true; online.forEach(c => send(c, { t: 'closed' }));
-      // closed 가 도착할 시간을 준 뒤 방을 닫는다. peer 는 destroy 하지 않고 유지(closedFlag) — 이후 접속자에게 'gone' 으로 응답한다
-      setTimeout(() => { closedFlag = true; online.forEach(c => { try { c.close(); } catch { } }); online.clear(); store.del(key); location.hash = '#/'; }, 600);
+      $('close').disabled = true; hostClose(h, () => { location.hash = '#/'; });
     };
     if (!done()) {
       $('cpi').onclick = e => copy(invite, e.target);
       const add = () => {
         const n = $('mn').value.trim(); if (!n) return;
         if (room.participants.some(p => p.name === n)) { $('er').textContent = '이미 있는 이름이에요.'; return; }
-        room.participants.push({ name: n, token: null }); save(); $('mn').value = ''; $('er').textContent = ''; paintList(); broadcast();
+        room.participants.push({ name: n, token: null }); hostSave(h); $('mn').value = ''; $('er').textContent = ''; paintList(); hostBroadcast(h);
       };
       $('addm').onclick = add; $('mn').onkeydown = e => { if (e.key === 'Enter') add(); };
     }
     paintList();
   }
-  const wakeHost = () => { // 절전/네트워크 전환 후 돌아왔을 때 방을 다시 연다
-    if (dead || !peer) return;
-    if (peer.destroyed) start(); else if (peer.disconnected) { try { peer.reconnect(); } catch { } }
-  };
-  const onVis = () => { if (!document.hidden) wakeHost(); };
-  addEventListener('online', wakeHost); document.addEventListener('visibilitychange', onVis);
-  paintAll(); start();
-  cleanup = () => { dead = true; clearTimeout(retry); removeEventListener('online', wakeHost); document.removeEventListener('visibilitychange', onVis); if (!closedFlag) { try { peer && peer.destroy(); } catch { } } };
+  const ui = { paintStatus, paintList }; h.ui = ui; // 이 화면이 열려 있는 동안만 연결 이벤트를 화면에 반영
+  paintAll();
+  cleanup = () => { dead = true; if (h.ui === ui) h.ui = null; }; // 화면을 떠나도 연결(peer)은 유지한다
 }
 
 /* ---------- 참가자 ---------- */
@@ -451,7 +479,7 @@ function viewJoin(id) {
     b.style.display = '';
     b.onclick = async () => {
       if (b.disabled) return; b.disabled = true; const o = b.textContent;
-      try { const r = await saveImageFile(await ready); if (r === 'shared') b.textContent = '저장 화면을 열었어요'; else if (r === 'download') b.textContent = '저장됐어요!'; setTimeout(() => { b.textContent = o; b.disabled = false; }, 1600); }
+      try { const r = await saveImageFile(await ready); if (r === 'viewer') b.textContent = '이미지를 열었어요'; else if (r === 'download') b.textContent = '저장됐어요!'; setTimeout(() => { b.textContent = o; b.disabled = false; }, 1600); }
       catch { b.textContent = '저장에 실패했어요'; setTimeout(() => { b.textContent = o; b.disabled = false; }, 1600); }
     };
   }
@@ -547,4 +575,6 @@ function viewJoin(id) {
   cleanup = () => { dead = true; clearTimeout(retry); removeEventListener('online', wake); document.removeEventListener('visibilitychange', onVis); teardown(); };
 }
 
+// 이 탭에 저장된 방은 화면과 상관없이 열어 둔다 (홈에 있어도, 다른 방을 보고 있어도 참가자가 접속 가능)
+store.keys().filter(k => k.startsWith('manitto:admin:')).forEach(k => getHost(k.slice('manitto:admin:'.length)));
 route();
