@@ -30,18 +30,22 @@ const MODE_LABEL = { manitto: '마니또', pair: '짝꿍', draw: '랜덤 뽑기'
 /* WebRTC 연결 설정 — STUN 여러 개 + TURN(중계). 방화벽/모바일 데이터처럼 직접 연결이 막힌 망은 TURN 이 필요하다.
    TURN_EXTRA 에 직접 구한 TURN 서버(특히 turns:…:443?transport=tcp)를 넣으면 가장 먼저 시도한다. */
 const TURN_EXTRA = []; // 예: [{ urls: ['turns:turn.example.com:443?transport=tcp'], username: '…', credential: '…' }]
-const PEER_OPTS = {
+/* Metered TURN(중계): 앱을 열 때 REST API 로 iceServers 를 받아 쓴다(인증 정보가 바뀌어도 코드를 고칠 필요 없음).
+   TURN_API_KEY 는 Metered 대시보드 > TURN Server > Credentials > 해당 인증 정보 > "Show API Key" 값이고, 저장소에 올리지 않는 turn-key.js(`window.TURN_API_KEY = '…'`)에 둔다.
+   이 키는 그 인증 정보 하나의 iceServers 조회에만 쓰인다. 비워 두면 TURN 없이 STUN 만 쓴다(같은 망에서만 연결됨). */
+const TURN_API = 'https://aishift-gacha.metered.live/api/v1/turn/credentials', TURN_API_KEY = window.TURN_API_KEY || ''; // 키는 git 에 올리지 않는 turn-key.js 에서 읽는다
+const ICE = { turn: [], ready: false };
+(async () => {
+  try { if (TURN_API_KEY) { const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 3500); const r = await fetch(`${TURN_API}?apiKey=${encodeURIComponent(TURN_API_KEY)}`, { signal: ctl.signal }); clearTimeout(tm); const j = await r.json(); if (Array.isArray(j)) ICE.turn = j.filter(s => s && s.urls); } } catch { }
+  ICE.ready = true;
+})();
+const peerOpts = () => ({ // 죽은 공용 TURN(peerjs·openrelay)은 빼고, STUN + 직접 넣은 TURN + Metered TURN 만 쓴다
   debug: 0,
   config: {
     iceCandidatePoolSize: 4,
-    iceServers: [
-      ...TURN_EXTRA,
-      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
-      { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
-      { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turns:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
-    ],
+    iceServers: [...TURN_EXTRA, ...ICE.turn, { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }],
   },
-};
+});
 const FATAL_PEER_ERRORS = ['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed', 'ssl-unavailable', 'invalid-id', 'browser-incompatible'];
 const colOf = s => [...String(s)].reduce((a, c) => a + c.charCodeAt(0), 0) % 5;
 const copy = async (t, btn) => { try { await navigator.clipboard.writeText(t); } catch { prompt('복사하세요', t); } if (btn) { const o = btn.textContent; btn.textContent = '복사됨!'; setTimeout(() => btn.textContent = o, 1200); } };
@@ -380,7 +384,8 @@ function getHost(id) {
 }
 function hostStart(h) {
   clearTimeout(h.retry); try { h.peer && h.peer.destroy(); } catch { }
-  const me = h.peer = new Peer(peerId(h.id), PEER_OPTS), ui = () => h.ui;
+  if (!ICE.ready) { h.retry = setTimeout(() => hostStart(h), 250); return; } // TURN 목록을 받을 때까지 잠깐 기다린다
+  const me = h.peer = new Peer(peerId(h.id), peerOpts()), ui = () => h.ui;
   me.on('open', () => { if (h.peer !== me) return; h.status = '🟢 방 열림 — 참가자 접속 가능'; ui() && ui().paintStatus(); });
   me.on('error', e => {
     if (h.peer !== me) return;
@@ -774,7 +779,8 @@ function viewJoin(id) {
     if (!/^([0-9]{4}|[0-9a-f]{10})$/.test(id || '')) return notFound(); // 4자리 숫자 코드(새 방) 또는 이전 10자리 hex
     let stage = 1, ice = ''; const say = t => { V.conn = (attempt ? `(${attempt + 1}번째 시도) ` : '') + t; if (phase === 'wait' || phase === 'name') render(); }; // 어느 단계에서 막혔는지 보여 준다
     say('① 중계 서버에 접속하는 중…');
-    connStart = Date.now(); const pr = peer = new Peer(PEER_OPTS);
+    if (!ICE.ready) { retry = setTimeout(connect, 250); return; } // TURN 목록을 받을 때까지 잠깐 기다린다
+    connStart = Date.now(); const pr = peer = new Peer(peerOpts());
     connTimer = setTimeout(() => fail(stage === 1 ? '① 중계 서버에 접속하지 못했어요 — 이 네트워크가 PeerJS 서버를 막고 있을 수 있어요' : stage === 2 ? `② 방장과 직접 연결하지 못했어요${ice ? ' (ICE: ' + ice + ')' : ''} — 방장과 다른 네트워크(모바일 데이터 등)면 중계(TURN)가 필요할 수 있어요` : '③ 연결은 됐지만 방장이 응답하지 않아요', my, 'timeout-' + stage), 15000);
     pr.on('open', () => {
       if (my !== gen) return; stage = 2; say('② 방장을 찾아 직접 연결하는 중…');
