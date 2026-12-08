@@ -38,6 +38,13 @@ const sfx = (() => {
     scratch() { noise(.05, .09, 3200); },
     rattle() { for (let i = 0; i < 7; i++) noise(.05, .14, 1800, i * .06); },
     coin() { tone(988, 988, .08, 'square', .08); tone(1319, 1319, .3, 'square', .08, .08); },
+    smash() { noise(.16, .42, 900); tone(240, 60, .16, 'square', .12); [3100, 4200, 5200].forEach((f, i) => tone(f, f * .8, .12, 'triangle', .05, .03 + i * .035)); }, // 유리 깨지는 소리
+    boom() { tone(130, 28, .7, 'sawtooth', .5); noise(.6, .5, 150); tone(70, 25, .9, 'sine', .45); },
+    zap() { tone(2000, 180, .2, 'sawtooth', .16); noise(.18, .32, 2500); tone(90, 40, .3, 'square', .14, .05); },
+    sizzle() { noise(.09, .12, 3800); },
+    whoosh() { noise(.16, .2, 380); tone(95, 55, .16, 'sawtooth', .05); },
+    fuse(p = 0) { tone(900 + 900 * p, 900 + 900 * p, .05, 'square', .06); },
+    shot() { noise(.07, .55, 1200); tone(1100, 90, .09, 'square', .14); tone(180, 50, .12, 'sine', .3); },
   };
 })();
 
@@ -46,9 +53,9 @@ class Sim {
   constructor(cv, R = 150) {
     this.R = R; this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     cv.width = cv.height = R * 2 * this.dpr; this.g = cv.getContext('2d'); this.g.scale(this.dpr, this.dpr);
-    this.hide = false; this.caps = []; this.r = 27; this.stirLv = 0; this.stirDir = 1; this.shakeOn = false; this.gx = 0; this.gy = 1; this.seq = 0;
+    this.hide = false; this.caps = []; this.r = 22; this.stirLv = 0; this.stirDir = 1; this.shakeOn = false; this.gx = 0; this.gy = 1; this.seq = 0;
   }
-  radius(n) { return n <= 10 ? 27 : n <= 16 ? 23 : n <= 24 ? 20 : 17; }
+  radius(n) { return n <= 10 ? 22 : n <= 16 ? 19 : n <= 24 ? 16 : 14; }
   sync(names, stagger) {
     const list = names.slice(0, 40), set = new Set(list);
     this.caps = this.caps.filter(c => set.has(c.name) || c.kin);
@@ -60,10 +67,11 @@ class Sim {
       k++;
     });
   }
-  pull() { // 돔 안의 캡슐 중 하나가 자기 색 그대로 아래 구멍으로 빠진다
+  hit(x, y) { for (let i = this.caps.length - 1; i >= 0; i--) { const c = this.caps[i]; if (c.wait > 0 || c.kin) continue; if (Math.hypot(c.x - x, c.y - y) <= c.r + 6) return c; } return null; }
+  pull(forName) { // 돔 안의 캡슐 하나가 자기 색 그대로 아래 구멍으로 빠진다(forName 이 있으면 그 이름의 캡슐 — 추첨에서 당첨자를 먼저 정해 둔 경우)
     return new Promise(res => {
       const cs = this.caps.filter(c => !c.kin && !(c.wait > 0)); if (!cs.length) return res(null);
-      const k = cs[_r() * cs.length | 0]; k.kin = true; k.done = res;
+      const k = (forName && cs.find(c => c.name === forName)) || cs[_r() * cs.length | 0]; k.kin = true; k.done = res;
     });
   }
   step(dt) {
@@ -72,6 +80,7 @@ class Sim {
       if (this.shakeOn) { if (s === 0) { const a = _r() * 6.28; this.gx = Math.cos(a) * 1.5; this.gy = _r() * 1.5 - .6; } } else { this.gx = 0; this.gy = 1; }
       for (const c of caps) {
         if (c.wait > 0) { c.wait -= h; continue; } if (c.kin) continue;
+        if (c.drag) { const k = Math.min(1, h * 22), nx = c.x + (c.tx - c.x) * k, ny = c.y + (c.ty - c.y) * k; c.vx = (nx - c.x) / h; c.vy = (ny - c.y) / h; c.x = nx; c.y = ny; c.a += c.vx * h / c.r * .5; continue; } // 손가락으로 잡은 캡슐
         c.vx += this.gx * 1100 * h; c.vy += this.gy * 1100 * h;
         if (this.stirLv > 0) {
           const dx = c.x - R, dy = c.y - R, d = Math.hypot(dx, dy) || 1, L = this.stirLv, D = this.stirDir;
@@ -79,7 +88,7 @@ class Sim {
           c.vy += (dx / d) * D * L * 1500 * h - L * _r() * 3400 * h * (dy > 20 ? 1 : .15);
         }
         const dr = Math.pow(.992, h * 60); c.vx *= dr; c.vy *= dr; c.w *= Math.pow(.985, h * 60);
-        c.x += c.vx * h; c.y += c.vy * h; c.a += c.w * h; c.r += (this.r - c.r) * Math.min(1, h * 10);
+        { const sp = Math.hypot(c.vx, c.vy); if (sp > 1700) { c.vx *= 1700 / sp; c.vy *= 1700 / sp; } } c.x += c.vx * h; c.y += c.vy * h; c.a += c.w * h; c.r += (this.r - c.r) * Math.min(1, h * 10);
       }
       for (let it = 0; it < 3; it++) {
         for (let i = 0; i < caps.length; i++) {
@@ -97,12 +106,11 @@ class Sim {
         }
         for (const c of caps) {
           if (c.wait > 0 || c.kin) continue;
-          const dx = c.x - R, dy = c.y - R, d = Math.hypot(dx, dy), lim = R - c.r - 4;
-          if (d > lim) {
-            const nx = dx / d, ny = dy / d; c.x = R + nx * lim; c.y = R + ny * lim;
-            const vn = c.vx * nx + c.vy * ny;
-            if (vn > 0) { c.vx -= 1.35 * vn * nx; c.vy -= 1.35 * vn * ny; c.vx *= .985; c.vy *= .985; c.w += (-c.vx * ny + c.vy * nx) / c.r * .25; }
-          }
+          const lo = c.r + 4, hi = 2 * R - c.r - 4; // 사각 통 벽
+          if (c.x < lo) { c.x = lo; if (c.vx < 0) { c.vx *= -.45; c.w += c.vy / c.r * .15; } }
+          else if (c.x > hi) { c.x = hi; if (c.vx > 0) { c.vx *= -.45; c.w -= c.vy / c.r * .15; } }
+          if (c.y < lo) { c.y = lo; if (c.vy < 0) c.vy *= -.45; }
+          else if (c.y > hi) { c.y = hi; if (c.vy > 0) { c.vy *= -.45; c.vx *= .96; c.w += c.vx / c.r * .25; } }
         }
       }
     }
@@ -141,17 +149,16 @@ class Gacha {
     this.host = host; this.max = opts.max || 1.15; this.hf = opts.hf; this.dead = false; this.ready = false; this.busy = false;
     this.angle = 0; this.prog = 0; this.tickAcc = 0; this._cb = null;
     host.innerHTML = `<div class="mfit"><div class="mach">
-      <div class="m-shadow"></div><div class="m-lid"></div>
-      <div class="m-dome"><canvas></canvas><div class="m-glass"></div></div>
+      <div class="m-shadow"></div><div class="m-lid"></div><div class="m-wall l"></div><div class="m-wall r"></div>      <div class="m-dome"><canvas></canvas><div class="m-glass"></div></div>
       <div class="m-body">
-        <div class="m-sign">마니또 뽑기</div>
+        <div class="m-sign">GACHA</div>
         <div class="m-leds">${'<i></i>'.repeat(9)}</div>
         <div class="m-knobwrap" role="button" aria-label="손잡이 돌리기" tabindex="0">
           <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="55"/><circle class="ring" cx="60" cy="60" r="55" pathLength="100"/></svg>
           <div class="m-knob"><b></b></div><div class="m-hint">돌려요! ↻</div></div>
         <div class="m-lcd"><small>참가</small><b>0</b></div>
         <div class="m-coin"><span></span></div>
-        <div class="m-chute"><div class="m-door"></div></div>
+        <div class="m-hole"></div>
       </div>
       <div class="m-foot l"></div><div class="m-foot r"></div></div></div>`;
     this.fitEl = host.firstElementChild; this.mach = this.fitEl.firstElementChild;
@@ -160,13 +167,13 @@ class Gacha {
     this.sim.hide = !!opts.hideNames; this.sim.sync(names, true); this.setCount(opts.count ?? names.length);
     this._fit = () => this.fit(); addEventListener('resize', this._fit); this.fit();
     this._l = t => this.loop(t); this.raf = requestAnimationFrame(this._l);
-    this.bindKnob();
-    this.q('.m-dome').addEventListener('click', () => { if (!this.busy && !this.ready) this.rattle(); });
+    this.play = false; this.bindKnob(); this.bindDrag();
+    this.q('.m-dome').addEventListener('click', () => { if (!this.busy && !this.ready && !this._dragged) this.rattle(); });
   }
   fit() {
-    const pw = (this.host.parentElement || this.host).clientWidth || MW, wide = innerWidth >= 900, small = innerWidth < 600;
+    const par = this.host.parentElement || this.host; let pw = par.clientWidth || MW; if (par.id === 'wrow' && getComputedStyle(par).flexDirection === 'row') pw -= 396; /* 옆 채팅창 자리 */ pw = Math.max(200, pw); const wide = innerWidth >= 900, small = innerWidth < 600;
     const s = Math.max(.45, Math.min(pw / MW, innerHeight * (this.hf || (wide ? .88 : small ? .52 : .66)) / MH, small ? Math.min(this.max, .85) : this.max)); // 모바일은 머신을 작게
-    this.mach.style.transform = `scale(${s})`; this.fitEl.style.width = MW * s + 'px'; this.fitEl.style.height = MH * s + 'px';
+    this.mach.style.transform = `scale(${s})`; this.fitEl.style.width = MW * s + 'px'; this.fitEl.style.height = MH * s + 'px'; if (this.onFit) this.onFit();
   }
   loop(t) {
     if (this.dead) return; const dt = Math.min(.033, (t - (this.last || t)) / 1000); this.last = t;
@@ -191,34 +198,45 @@ class Gacha {
       requestAnimationFrame(f);
     });
   }
-  enableKnob(cb) { this._cb = cb; this.ready = true; this.setProg(0); this.wrap.classList.add('ready'); this.leds('ready'); }
+  enableKnob(cb) { this._cb = cb; this.ready = true; this.setProg(0); this.wrap.classList.remove('play'); this.wrap.classList.add('ready'); this.leds('ready'); }
+  setPlay(on) { this.play = !!on; this.wrap.classList.toggle('play', this.play && !this.ready); } // 대기 중에는 손잡이를 돌리며 놀 수 있다(뽑기는 배정 후에만)
+  lap() { this.stir(0); this.setProg(0); sfx.clunk(); _vib([20, 30]); this.leds('fast'); setTimeout(() => { if (!this.dead && !this.ready) this.leds(''); }, 700); if (this.onLap) this.onLap(); } // 대기 중 한 바퀴 — onLap 이 있으면 캡슐 배출
+  bindDrag() { // 통 안의 캡슐을 손가락으로 잡아 끌고 던진다
+    const cv = this.q('canvas'); let c = null, moved = 0;
+    const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * (this.sim.R * 2 / r.width), (e.clientY - r.top) * (this.sim.R * 2 / r.height)]; };
+    const lim = (v, r) => Math.max(r + 4, Math.min(this.sim.R * 2 - r - 4, v));
+    cv.addEventListener('pointerdown', e => { if (this.busy) return; const [x, y] = pos(e), k = this.sim.hit(x, y); if (!k) return; c = k; moved = 0; k.drag = true; k.tx = x; k.ty = y; k.vx = k.vy = 0; try { cv.setPointerCapture(e.pointerId); } catch { } sfx.unlock(); sfx.tick(); e.preventDefault(); });
+    cv.addEventListener('pointermove', e => { if (!c) return; const [x, y] = pos(e); c.tx = lim(x, c.r); c.ty = lim(y, c.r); moved++; });
+    const up = () => { if (!c) return; c.drag = false; const sp = Math.hypot(c.vx, c.vy); if (sp > 1500) { c.vx *= 1500 / sp; c.vy *= 1500 / sp; } if (moved > 2) { this._dragged = true; setTimeout(() => this._dragged = false, 60); sfx.bounce(Math.min(1, sp / 900)); _vib(8); } c = null; };
+    cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  }
   disableKnob() { this.ready = false; this.wrap.classList.remove('ready'); }
   async complete() {
-    this.disableKnob(); this.busy = true; this.setProg(340); sfx.clunk(); _vib([30, 40, 60]); this.leds('fast');
+    this.disableKnob(); this.busy = true; this.stir(0); this.setProg(340); sfx.clunk(); _vib([30, 40, 60]); this.leds('fast');
     try { await this._cb(); } finally { this.busy = false; }
   }
   bindKnob() {
     const w = this.wrap; let d = null;
-    const down = e => { if (!this.ready || this.busy) return; sfx.unlock(); try { w.setPointerCapture(e.pointerId); } catch { }
+    const down = e => { if ((!this.ready && !this.play) || this.busy) return; sfx.unlock(); try { w.setPointerCapture(e.pointerId); } catch { }
       const r = w.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
       d = { cx, cy, last: Math.atan2(e.clientY - cy, e.clientX - cx), moved: 0 }; w.classList.add('grab'); };
     const move = e => { if (!d) return; const a = Math.atan2(e.clientY - d.cy, e.clientX - d.cx); let x = a - d.last; if (x > Math.PI) x -= 6.2832; if (x < -Math.PI) x += 6.2832; d.last = a;
       const deg = x * 57.2958; d.moved += Math.abs(deg); this.rot(deg); this.setProg(this.prog + Math.abs(deg)); this.stir(Math.min(1, .35 + Math.abs(deg) / 8), deg >= 0 ? 1 : -1);
-      if (this.prog >= 340) { d = null; w.classList.remove('grab'); this.complete(); } };
+      if (this.prog >= 340) { d = null; w.classList.remove('grab'); this.stir(0); if (this.ready) this.complete(); else this.lap(); } }; // 한 바퀴를 채우면 up 이 실행되지 않으므로 여기서 휘젓기를 멈춘다(안 그러면 캡슐이 계속 날아다닌다)
     const up = () => { if (!d) return; const tap = d.moved < 8; d = null; w.classList.remove('grab'); this.stir(0);
-      if (tap) this.autoTurn(360, 900).then(() => this.complete()); else this.setProg(0); };
+      if (tap) this.autoTurn(360, 900).then(() => this.ready ? this.complete() : this.lap()); else this.setProg(0); };
     w.addEventListener('pointerdown', down); w.addEventListener('pointermove', move); w.addEventListener('pointerup', up); w.addEventListener('pointercancel', up);
-    w.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && this.ready && !this.busy) { e.preventDefault(); this.autoTurn(360, 900).then(() => this.complete()); } });
+    w.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && (this.ready || this.play) && !this.busy) { e.preventDefault(); this.autoTurn(360, 900).then(() => this.ready ? this.complete() : this.lap()); } });
   }
-  async dispense() { // 캡슐 한 개가 구멍 → 배출구 → 바닥으로. 캡슐 DOM 요소 반환
-    const info = await this.sim.pull(); if (!info || this.dead) return null;
-    const door = this.q('.m-door'); door.classList.add('open'); sfx.clunk(); _vib(30);
+  async dispense(forName) { // 캡슐 한 개가 구멍 → 배출구 → 바닥으로. 캡슐 DOM 요소 반환
+    const info = await this.sim.pull(forName); if (!info || this.dead) return null;
+    sfx.clunk(); _vib(30);
     const cap = document.createElement('div'); cap.className = 'm-dcap c' + info.col; cap.innerHTML = '<i></i>'; this.mach.appendChild(cap);
     const K = (y, r, o, e) => ({ transform: `translateY(${y}px) rotate(${r}deg)`, offset: o, easing: e || 'linear', opacity: 1 });
     const anim = cap.animate([{ transform: 'translateY(0) scale(.5)', opacity: 0, offset: 0 }, { transform: 'translateY(6px) scale(1)', opacity: 1, offset: .08, easing: 'ease-in' },
-      K(88, 130, .42, 'ease-out'), K(52, 190, .6, 'ease-in'), K(88, 250, .76, 'ease-out'), K(70, 290, .88, 'ease-in'), K(88, 320, 1)], { duration: 1200, fill: 'forwards' });
+      K(62, 130, .42, 'ease-out'), K(36, 190, .6, 'ease-in'), K(62, 250, .76, 'ease-out'), K(50, 290, .88, 'ease-in'), K(62, 320, 1)], { duration: 1200, fill: 'forwards' });
     setTimeout(() => sfx.drop(), 120); [500, 720, 910].forEach((t, i) => setTimeout(() => { sfx.bounce(1 - i * .3); _vib(8); }, t));
-    await anim.finished; setTimeout(() => door.classList.remove('open'), 300); this.setCount(Math.max(0, +this.q('.m-lcd b').textContent - 1)); info.el = cap; return info;
+    await anim.finished; this.setCount(Math.max(0, +this.q('.m-lcd b').textContent - 1)); info.el = cap; return info;
   }
   destroy() { this.dead = true; cancelAnimationFrame(this.raf); removeEventListener('resize', this._fit); }
 }

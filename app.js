@@ -7,6 +7,10 @@ const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.to
 const rnd = n => { const a = new Uint32Array(1); const lim = 2 ** 32 - (2 ** 32 % n); do crypto.getRandomValues(a); while (a[0] >= lim); return a[0] % n; };
 const rf = () => rnd(1000) / 1000 - .5;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* 채팅 욕설은 ***로 가린다. 글자 사이에 공백·기호·숫자를 끼워 넣은 변형(시 발, 시.발)도 잡는다. */
+const BAD_WORDS = ['씨발', '시발', '씨빨', '시빨', '씨바', '시바', '씹', '병신', '븅신', '좆', '존나', '졸라', '지랄', '개새끼', '새끼', '개놈', '미친놈', '미친년', '니미', '느금마', '엿먹', '애미', '썅', '쌍놈', '쌍년', '또라이', 'ㅅㅂ', 'ㅂㅅ', 'ㅈㄹ', 'ㅆㅂ', 'ㅈㄴ', 'ㄲㅈ', 'fuck', 'shit', 'bitch', 'asshole', 'bastard', 'dick'];
+const BAD_RE = new RegExp(BAD_WORDS.map(w => [...w].map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s._\\-*~!@#0-9]*')).join('|'), 'gi');
+const maskBad = t => String(t).replace(BAD_RE, '***');
 /* 저장소: 브라우저에 흔적이 남지 않도록 localStorage 는 쓰지 않는다. sessionStorage 는 탭을 닫으면 사라지고, 새로고침에서는 유지된다. */
 const store = {
   get: k => { try { return JSON.parse(sessionStorage.getItem(k)); } catch { return null; } },
@@ -21,6 +25,8 @@ try { // 이전 버전이 localStorage 에 남긴 방/참가 정보는 sessionSt
   });
 } catch { }
 const peerId = room => 'manitto-' + room;
+const normMode = m => m === 'pair' || m === 'draw' ? m : 'manitto'; // 방 종류: manitto(기본) / pair(짝꿍) / draw(랜덤 뽑기)
+const MODE_LABEL = { manitto: '마니또', pair: '짝꿍', draw: '랜덤 뽑기' }, TYPE_SHORT = { manitto: '마니또', pair: '짝꿍', draw: '랜덤' }; // 방 이름 옆 종류 표시용
 /* WebRTC 연결 설정 — STUN 여러 개 + TURN(중계). 방화벽/모바일 데이터처럼 직접 연결이 막힌 망은 TURN 이 필요하다.
    TURN_EXTRA 에 직접 구한 TURN 서버(특히 turns:…:443?transport=tcp)를 넣으면 가장 먼저 시도한다. */
 const TURN_EXTRA = []; // 예: [{ urls: ['turns:turn.example.com:443?transport=tcp'], username: '…', credential: '…' }]
@@ -45,6 +51,15 @@ function notice(title, msg) {
   const d = document.createElement('div'); d.className = 'modal'; d.setAttribute('role', 'alertdialog'); d.setAttribute('aria-modal', 'true');
   d.innerHTML = `<div class="modal-box"><h2 class="t">${esc(title)}</h2><p class="m" style="margin-top:10px">${esc(msg)}</p><button class="btn" id="mok">확인</button></div>`;
   document.body.appendChild(d); const ok = d.querySelector('#mok'); ok.onclick = () => d.remove(); ok.focus();
+}
+function confirmBox(title, msg, okLabel = '확인') { // 브라우저 기본 confirm 대신 테마 팝업. Promise<boolean>
+  return new Promise(res => {
+    const d = document.createElement('div'); d.className = 'modal'; d.setAttribute('role', 'alertdialog'); d.setAttribute('aria-modal', 'true');
+    d.innerHTML = `<div class="modal-box"><h2 class="t">${esc(title)}</h2><p class="m" style="margin-top:10px">${esc(msg)}</p><button class="btn" id="cyes">${esc(okLabel)}</button> <button class="btn alt" id="cno">취소</button></div>`;
+    document.body.appendChild(d); const no = d.querySelector('#cno'); const close = v => { document.removeEventListener('keydown', key); d.remove(); res(v); };
+    const key = e => { if (e.key === 'Escape') close(false); }; document.addEventListener('keydown', key);
+    d.querySelector('#cyes').onclick = () => close(true); no.onclick = () => close(false); d.onclick = e => { if (e.target === d) close(false); }; no.focus();
+  });
 }
 /* ---------- 머신 / 효과 ---------- */
 let G = null;
@@ -128,13 +143,14 @@ async function saveCycleImage(room) {
 }
 
 /* ---------- 내 마니또 결과 이미지 (참가자용 PNG) — 스마트폰은 공유 시트로 갤러리에 저장, PC는 다운로드 ---------- */
-async function renderResultImage(name, target, col, room) {
+async function renderResultImage(name, target, col, room, mode) {
+  const pair = mode === 'pair';
   await Promise.all([document.fonts.load('40px "Black Han Sans"'), document.fonts.load('30px Jua')]).catch(() => { });
   const W = 1080, H = 1350, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
   const bg = g.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#fff3a8'); bg.addColorStop(.5, '#ffdf3d'); bg.addColorStop(1, '#ffcf1f'); g.fillStyle = bg; g.fillRect(0, 0, W, H);
   g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#1b1340';
   const fit = (txt, font, maxW, size, min) => { let f = size; g.font = `${f}px ${font}`; while (g.measureText(txt).width > maxW && f > min) { f -= 2; g.font = `${f}px ${font}`; } return txt; };
-  g.fillStyle = '#ffffff'; g.strokeStyle = '#1b1340'; g.lineWidth = 12; g.lineJoin = 'round'; g.font = '110px "Black Han Sans", sans-serif'; g.strokeText('마니또 뽑기', W / 2, 150); g.fillText('마니또 뽑기', W / 2, 150);
+  g.fillStyle = '#ffffff'; g.strokeStyle = '#1b1340'; g.lineWidth = 12; g.lineJoin = 'round'; g.font = '110px "Black Han Sans", sans-serif'; g.strokeText(pair ? '짝꿍 뽑기' : '마니또 뽑기', W / 2, 150); g.fillText(pair ? '짝꿍 뽑기' : '마니또 뽑기', W / 2, 150);
   g.fillStyle = '#1b1340'; g.globalAlpha = .8; g.fillText(fit(room || '', 'Jua, sans-serif', W - 160, 44, 24), W / 2, 250); g.globalAlpha = 1;
   g.fillText(fit(`${name}님의 뽑기 결과`, 'Jua, sans-serif', W - 160, 56, 28), W / 2, 330);
   const cx = W / 2, cy = 560, R = 190; // 캡슐
@@ -146,11 +162,11 @@ async function renderResultImage(name, target, col, room) {
   const bx = 110, by = 790, bw = W - 220, bh = 330; // 결과 카드
   g.fillStyle = '#1b1340'; g.beginPath(); g.roundRect ? g.roundRect(bx, by + 12, bw, bh, 40) : g.rect(bx, by + 12, bw, bh); g.fill();
   g.fillStyle = '#fffdf2'; g.strokeStyle = '#1b1340'; g.lineWidth = 8; g.beginPath(); g.roundRect ? g.roundRect(bx, by, bw, bh, 40) : g.rect(bx, by, bw, bh); g.fill(); g.stroke();
-  g.fillStyle = '#1b1340'; g.globalAlpha = .7; g.font = '44px Jua, sans-serif'; g.fillText(fit(`${subj(name)} 챙겨줄 사람`, 'Jua, sans-serif', bw - 80, 44, 24), W / 2, by + 85); g.globalAlpha = 1;
+  g.fillStyle = '#1b1340'; g.globalAlpha = .7; g.font = '44px Jua, sans-serif'; g.fillText(fit(pair ? (target === NOPAIR ? '이번에는…' : `${name}님의 짝꿍`) : `${subj(name)} 챙겨줄 사람`, 'Jua, sans-serif', bw - 80, 44, 24), W / 2, by + 85); g.globalAlpha = 1;
   g.fillStyle = '#ff5a8a'; g.strokeStyle = '#1b1340'; g.lineWidth = 10; fit(target, '"Black Han Sans", sans-serif', bw - 80, 130, 44);
   g.strokeText(target, W / 2, by + 215); g.fillText(target, W / 2, by + 215);
-  g.fillStyle = '#1b1340'; g.fillText(fit(`${name}님은 ${target}님의 마니또`, 'Jua, sans-serif', W - 140, 54, 26), W / 2, by + bh + 80); // 누가 누구의 마니또인지 한눈에
-  g.globalAlpha = .6; g.font = '36px Jua, sans-serif'; g.fillText('쉿! 마니또는 비밀이에요', W / 2, H - 64); g.globalAlpha = 1;
+  g.fillStyle = '#1b1340'; g.fillText(fit(pair ? (target === NOPAIR ? `${name}님은 짝꿍이 없어요` : `${name}님과 ${target}님은 짝꿍!`) : `${name}님은 ${target}님의 마니또`, 'Jua, sans-serif', W - 140, 54, 26), W / 2, by + bh + 80); // 누가 누구의 마니또인지 한눈에
+  g.globalAlpha = .6; g.font = '36px Jua, sans-serif'; g.fillText(pair ? '우리는 짝꿍! 서로를 응원해요' : '쉿! 마니또는 비밀이에요', W / 2, H - 64); g.globalAlpha = 1;
   const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
   return new File([blob], 'manitto.png', { type: 'image/png' }); // 파일명 고정: 다운로드 폴더에 manitto.png 로 저장 (같은 이름이 있으면 브라우저가 manitto (1).png 로 자동 구분)
 }
@@ -177,37 +193,172 @@ async function saveImageFile(file) {
   return 'download';
 }
 
+const NOPAIR = '꽝'; // 짝꿍 모드에서 홀수 인원일 때 짝이 없는 한 명에게 나오는 결과
 const subj = n => { n = String(n || ''); const c = [...n].pop(), k = c ? c.charCodeAt(0) : 0; return k >= 0xAC00 && k <= 0xD7A3 ? n + ((k - 0xAC00) % 28 ? '이' : '가') : n + '님이'; }; // 주격 조사: 다솜이 / 영희가
+function sizeChatFor(chat, row) { // 채팅창 높이 = 머신 윗면부터 다리 끝까지(논리 높이 606/650). 세로 배치(좁은 화면)에서는 CSS 높이를 쓴다
+  const f = document.querySelector('#mhost .mfit'); if (!chat) return;
+  chat.style.height = f && row && getComputedStyle(row).flexDirection === 'row' ? parseFloat(f.style.height) * 606 / 650 + 'px' : '';
+}
 let cleanup = () => { };
 function route() {
   cleanup(); cleanup = () => { }; killG();
   const [, kind, a] = location.hash.split('/');
-  if (kind === 'admin') return viewAdmin(a);
+  if (kind === 'admin') return a ? viewAdmin(a) : viewAdminHub();
   if (kind === 'j') return viewJoin(a);
   viewHome();
 }
 addEventListener('hashchange', route);
 
+/* ---------- 방장용 캡슐 공개(랜덤 뽑기): 참가자 화면의 캡슐 열기 + 복권 긁기를 그대로 쓰고, 끝나면 '다음 뽑기 / 종료'를 고른다 ---------- */
+function hostReveal({ col, title, small, target, last, onRevealed }) {
+  return new Promise(res => {
+    const wrap = document.createElement('div'); wrap.className = 'hrv'; document.body.appendChild(wrap); let doneFlag = false;
+    const fs = Math.max(24, Math.min(56, Math.floor(240 / Math.max(1, [...target].length))));
+    wrap.innerHTML = `<div class="reveal" id="rvp"><div class="rv-dim"></div><p class="m" id="rt">${esc(title)}</p>
+      <div class="rv-stage" id="rs"><div class="rv-glow"></div><div class="rv-flash"></div><div class="rv-shadow"></div>
+      <div class="rv-cap c${col}" id="rc" style="--c:${COLS[col]}"><div class="rh bot"></div><div class="seam"></div>
+      <div class="card"><div class="card-in"><small>${esc(small)}</small><div class="scr"><b style="font-size:${fs}px">${[...target].map((ch, i) => `<span style="--i:${i}">${esc(ch)}</span>`).join('')}</b><canvas id="foil"></canvas></div></div></div><div class="rh top"></div></div></div>
+      <div class="status" id="hint" style="font-size:22px">캡슐을 잡아당기거나 톡 눌러보세요</div>
+      <button class="btn sm alt" id="skip" style="display:none">한 번에 보기</button>
+      <div id="hbtns" style="display:none;margin-top:14px">${last ? '' : '<button class="btn" id="hnext">다음 뽑기</button> '}<button class="btn alt" id="hend">${last ? '확인' : '종료'}</button></div></div>`;
+    initFoil(); // 코팅은 캡슐이 열리기 전에 미리 덮어둔다 (카드가 나타나는 순간에도 이름이 안 보이게)
+    const el = $('rc'), top = el.querySelector('.top'), bot = el.querySelector('.bot'), seam = el.querySelector('.seam');
+    el.classList.add('drop');
+    let d = null;
+    const reset = () => { [top, bot, el].forEach(x => { x.style.transition = ''; x.style.transform = ''; }); seam.style.opacity = ''; };
+    el.onpointerdown = e => { sfx.unlock(); el.setPointerCapture(e.pointerId); d = { x: e.clientX, y: e.clientY, m: 0, tick: 0 }; el.classList.add('grabbing'); };
+    el.onpointermove = e => {
+      if (!d) return; const m = Math.hypot(e.clientX - d.x, e.clientY - d.y); d.m = m; const p = Math.min(m, 90);
+      top.style.transition = bot.style.transition = 'none'; top.style.transform = `translate(${-p * .22}px,${-p * .9}px) rotate(${-p * .16}deg)`; bot.style.transform = `translateY(${p * .35}px)`;
+      el.style.transform = `translateX(${rf() * Math.min(m, 40) * .22}px)`; seam.style.opacity = Math.min(1, p / 50);
+      if (m - d.tick > 18) { d.tick = m; sfx.tick(); try { navigator.vibrate && navigator.vibrate(6); } catch { } }
+      if (m >= 90) { d = null; el.classList.remove('grabbing'); reset(); openCap(); }
+    };
+    el.onpointerup = el.onpointercancel = () => {
+      if (!d) return; const m = d.m; d = null; el.classList.remove('grabbing'); reset();
+      if (m < 8) { el.classList.add('wiggle', 'shiver'); sfx.rattle(); setTimeout(() => { el.classList.remove('wiggle', 'shiver'); openCap(); }, 560); }
+    };
+    const close = v => { wrap.remove(); res(v); }; if ($('hnext')) $('hnext').onclick = () => close('next'); $('hend').onclick = () => close('end');
+  function openCap() {
+    const el = $('rc'); if (!el || el.classList.contains('open')) return;
+    el.classList.remove('drop', 'wiggle', 'shiver'); el.onpointerdown = el.onpointermove = el.onpointerup = el.onpointercancel = null; sfx.crack(); try { navigator.vibrate && navigator.vibrate(30); } catch { }
+    el.classList.add('open'); $('rs').classList.add('open');
+    const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    setTimeout(() => { sfx.pop(); confetti(cx, cy, null, 46); rings(cx, cy); try { navigator.vibrate && navigator.vibrate([40, 30, 60]); } catch { } $('hint').textContent = '카드를 손가락으로 긁어보세요!'; }, 160);
+    setTimeout(() => { const sk = $('skip'); if (sk && !doneFlag) sk.style.display = ''; }, 1300);
+  }
+  function initFoil() {
+    const cv = $('foil'); if (!cv || cv.dataset.on) return; cv.dataset.on = 1;
+    const w = cv.parentElement.offsetWidth, h = cv.parentElement.offsetHeight, dpr = Math.min(devicePixelRatio || 1, 2);
+    cv.width = w * dpr; cv.height = h * dpr; const g = cv.getContext('2d'); g.scale(dpr, dpr);
+    const gr = g.createLinearGradient(0, 0, w, h); gr.addColorStop(0, '#aeb4c6'); gr.addColorStop(.3, '#f4f6fb'); gr.addColorStop(.62, '#b9bfd2'); gr.addColorStop(1, '#eceff7'); g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.globalAlpha = .28; g.strokeStyle = '#fff'; g.lineWidth = 2; for (let x = -h; x < w; x += 11) { g.beginPath(); g.moveTo(x, h); g.lineTo(x + h, 0); g.stroke(); } g.globalAlpha = 1;
+    for (let i = 0; i < 110; i++) { g.fillStyle = `rgba(255,255,255,${.3 + rnd(60) / 100})`; g.fillRect(rnd(w), rnd(h), 1 + rnd(2), 1 + rnd(2)); }
+    g.lineWidth = 3; g.strokeStyle = '#1b134033'; g.strokeRect(1.5, 1.5, w - 3, h - 3);
+    let touched = false; const T = '여기를 긁어보세요!', FONT = '900 25px "Noto Sans KR", "Malgun Gothic", sans-serif';
+    const label = () => { if (touched) return; g.save(); g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = FONT; g.fillStyle = '#ffffffb0'; g.fillText(T, w / 2 + 1, h / 2 + 2); g.fillStyle = '#7b839a'; g.fillText(T, w / 2, h / 2); g.restore(); };
+    (document.fonts ? document.fonts.load(FONT, T).catch(() => { }) : Promise.resolve()).then(label); // 한글 전체 글리프가 있는 글꼴을 로드한 뒤 그린다
+    $('skip').onclick = () => finish();
+    let down = false, last = null, tS = 0, tV = 0, tC = 0, done = false;
+    const pt = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * (w / r.width), y: (e.clientY - r.top) * (h / r.height) }; };
+    const stroke = (a, b) => { g.globalCompositeOperation = 'destination-out'; g.strokeStyle = '#000'; g.globalAlpha = 1; g.lineWidth = 34; g.lineCap = g.lineJoin = 'round'; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.globalCompositeOperation = 'source-over'; };
+    const check = () => {
+      if (done) return; const dd = g.getImageData(0, 0, cv.width, cv.height).data; let c = 0, n = 0;
+      for (let i = 3; i < dd.length; i += 64) { n++; if (dd[i] < 40) c++; }
+      if (c / n > .5) finish();
+    };
+    const finish = () => { if (done) return; done = true; cv.onpointerdown = cv.onpointermove = null; revealName(); };
+    cv.onpointerdown = e => { touched = true; sfx.unlock(); cv.setPointerCapture(e.pointerId); down = true; last = pt(e); stroke(last, last); sfx.scratch(); };
+    cv.onpointermove = e => {
+      if (!down) return; const p = pt(e); stroke(last, p); last = p; const t = performance.now();
+      if (t - tS > 45) { tS = t; sfx.scratch(); } if (t - tV > 140) { tV = t; try { navigator.vibrate && navigator.vibrate(3); } catch { } } if (t - tC > 130) { tC = t; check(); }
+    };
+    cv.onpointerup = cv.onpointercancel = () => { down = false; check(); };
+  }
+  function revealName() {
+    const el = $('rc'); if (!el || el.classList.contains('revealed')) return;
+    el.classList.add('revealed'); $('skip').style.display = 'none'; doneFlag = true; if (onRevealed) onRevealed(); setTimeout(() => { const b = $('hbtns'); if (b) b.style.display = ''; }, 900);
+    const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    sfx.pop(); setTimeout(() => sfx.chime(), 120); confetti(cx, cy); rings(cx, cy); try { navigator.vibrate && navigator.vibrate([40, 30, 90]); } catch { }
+    $('hint').textContent = '';
+  }
+
+  });
+}
+
 /* ---------- 홈 ---------- */
+const parseRoomCode = v => { v = String(v || '').trim(); const m = v.match(/#\/j\/([0-9a-f]+)/i); if (m) return m[1].toLowerCase(); return /^[0-9a-f]{4,}$/i.test(v) ? v.toLowerCase() : ''; }; // 접속 코드(숫자) 또는 초대 링크 모두 허용
 function viewHome() {
-  const rooms = store.keys().filter(k => k.startsWith('manitto:admin:')).map(k => ({ id: k.slice(14), ...store.get(k) }));
   $app.innerHTML = `<div class="cols"><div class="col-p">
-    <h1>마니또 뽑기!</h1><p class="m" style="margin-top:14px">돌려서 뽑으면 내 마니또 대상이 나와요.<br>본인과 방장만 볼 수 있어요.</p>
-    <div style="margin-top:24px"><input id="rn" placeholder="방 이름 (예: 3팀 송년회)" maxlength="30"></div>
-    <div class="center"><button class="btn big" id="mk">방 만들기</button></div>
-    ${rooms.length ? `<p class="m" style="margin:26px 0 8px">내가 만든 방</p>${rooms.map(r => `<div class="pill"><span class="nm">${esc(r.name)}</span><span style="white-space:nowrap"><a class="btn sm alt" href="#/admin/${r.id}" style="margin:0">열기</a> <button class="btn sm alt del" data-id="${r.id}" style="margin:0 0 0 6px">삭제</button></span></div>`).join('')}` : ''}
+    <h1>GACHA뿅</h1>
+    <div class="box">
+      <p class="m" style="margin:0 0 10px;font-weight:700;opacity:1">방 입장</p>
+      <div style="display:flex;align-items:center;gap:10px"><input id="code" placeholder="접속 코드 4자리" inputmode="numeric" autocomplete="off" maxlength="80" style="flex:1;min-width:0"><button class="btn" id="enter" style="margin:0 0 6px;flex:none;white-space:nowrap">입장</button></div>
+      <p class="m" id="cerr" style="margin:6px 0 0;color:#d6246e;opacity:1;min-height:1.2em"></p>
+    </div>
+    <div class="center" style="margin-top:18px"><a class="btn sm alt" href="#/admin" style="margin:0">admin</a></div>
     </div><div class="col-m"><div id="mhost"></div></div></div>`;
   mount(['민지', '서준', '하윤', '도윤', '지우', '예은', '시우', '수아'], { max: 1.05 });
-  document.querySelectorAll('.del').forEach(b => b.onclick = () => {
-    if (!confirm('이 방을 삭제할까요? 배정 결과도 함께 지워지고, 접속 중인 참가자는 방에서 나가요.')) return;
+  const go = () => {
+    const id = parseRoomCode($('code').value);
+    if (!id) { $('cerr').textContent = '접속 코드를 확인해 주세요.'; $('code').focus(); return; }
+    location.hash = '#/j/' + id;
+  };
+  $('enter').onclick = go; $('code').onkeydown = e => { if (e.key === 'Enter') go(); };
+}
+
+/* ---------- admin: 비밀번호를 맞춰야 방을 만들 수 있다 ----------
+   서버가 없는 정적 앱이라 이 잠금은 실수 방지용이다(해시는 코드에서 볼 수 있다). */
+const ADMIN_HASH = '3fd52972b90ab852c380b8539f4a9731f4086d85c17f3d46efa13d34cd84bc11'; // SHA-256
+const sha256 = async t => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t))), b => b.toString(16).padStart(2, '0')).join('');
+function askPassword() {
+  return new Promise(res => {
+    const d = document.createElement('div'); d.className = 'modal'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
+    d.innerHTML = `<div class="modal-box"><h2 class="t">관리자 비밀번호</h2><input id="pw" type="password" autocomplete="off" placeholder="비밀번호" style="margin-top:14px"><p class="m" id="pwe" style="color:#d6246e;opacity:1;min-height:1.2em;margin-top:6px"></p><button class="btn" id="pwok" style="margin-top:4px">확인</button> <button class="btn alt" id="pwno" style="margin-top:4px">취소</button></div>`;
+    document.body.appendChild(d); const pw = d.querySelector('#pw'), err = d.querySelector('#pwe'); pw.focus();
+    const close = v => { d.remove(); res(v); };
+    const ok = async () => {
+      let h = ''; try { h = await sha256(pw.value); } catch { err.textContent = '이 환경에서는 비밀번호를 확인할 수 없어요. (https 필요)'; return; }
+      if (h === ADMIN_HASH) { store.set('manitto:auth', 1); close(true); } else { err.textContent = '비밀번호가 맞지 않아요.'; pw.select(); }
+    };
+    d.querySelector('#pwok').onclick = ok; d.querySelector('#pwno').onclick = () => close(false); pw.onkeydown = e => { if (e.key === 'Enter') ok(); else if (e.key === 'Escape') close(false); };
+  });
+}
+async function viewAdminHub() {
+  if (!store.get('manitto:auth')) {
+    $app.innerHTML = '';
+    let dead = false; cleanup = () => { dead = true; document.querySelectorAll('.modal').forEach(m => m.remove()); };
+    const okay = await askPassword(); if (dead) return;
+    if (!okay) { location.hash = '#/'; return; }
+  }
+  paintAdminHub();
+}
+function paintAdminHub() {
+  const rooms = store.keys().filter(k => k.startsWith('manitto:admin:')).map(k => ({ id: k.slice(14), ...store.get(k) }));
+  $app.innerHTML = `<div class="cols"><div class="col-p">
+    <div style="display:flex;justify-content:space-between;align-items:center"><a class="btn sm alt" href="#/" style="margin:0">← 홈</a></div>
+    <h1 style="margin-top:14px">방 만들기</h1>
+    <div class="seg" id="mode" role="radiogroup" aria-label="방 종류"><button type="button" class="on" data-m="manitto" role="radio" aria-checked="true">마니또</button><button type="button" data-m="pair" role="radio" aria-checked="false">짝꿍</button><button type="button" data-m="draw" role="radio" aria-checked="false">랜덤</button></div>
+    <p class="m" id="modehint" style="margin:8px 0 0">한 명이 한 명을 뽑아요. (중복 없이 모두 한 줄로 이어져요)</p>
+    <div style="margin-top:14px;display:flex;align-items:center;gap:10px"><input id="rn" placeholder="방 이름" maxlength="30" style="flex:1;min-width:0"><button class="btn" id="mk" style="margin:0 0 6px;flex:none;white-space:nowrap">방 만들기</button></div>
+    ${rooms.length ? `<p class="m" style="margin:26px 0 8px">내가 만든 방</p>${rooms.map(r => `<div class="pill"><span class="nm">${esc(r.name)} <span class="tbadge t-${normMode(r.mode)}">${TYPE_SHORT[normMode(r.mode)]}</span></span><span style="flex:none;white-space:nowrap;font-size:13px;opacity:.7">코드 <b style="font-size:17px;letter-spacing:2px;opacity:1">${esc(r.id)}</b></span><span style="white-space:nowrap"><a class="btn sm alt" href="#/admin/${r.id}" style="margin:0">열기</a> <button class="btn sm alt del" data-id="${r.id}" style="margin:0 0 0 6px">삭제</button></span></div>`).join('')}` : ''}
+    </div><div class="col-m"><div id="mhost"></div></div></div>`;
+  mount(['민지', '서준', '하윤', '도윤', '지우', '예은', '시우', '수아'], { max: 1.05 });
+  document.querySelectorAll('.del').forEach(b => b.onclick = async () => {
+    if (!await confirmBox('방을 삭제할까요?', '배정 결과도 함께 지워지고, 접속 중인 참가자는 방에서 나가요.', '삭제')) return;
     const hh = getHost(b.dataset.id);
-    if (hh) { b.disabled = true; hostClose(hh, () => { if (!location.hash || location.hash === '#/') viewHome(); }); } // 접속 중인 참가자에게 알린 뒤 닫는다
-    else { store.del('manitto:admin:' + b.dataset.id); viewHome(); }
+    if (hh) { b.disabled = true; hostClose(hh, () => { if (location.hash === '#/admin') paintAdminHub(); }); } // 접속 중인 참가자에게 알린 뒤 닫는다
+    else { store.del('manitto:admin:' + b.dataset.id); paintAdminHub(); }
+  });
+  let mode = 'manitto'; // 기본값: 마니또
+  const HINT = { manitto: '한 명이 한 명을 뽑아요. (중복 없이 모두 한 줄로 이어져요)', pair: '두 명이 서로의 짝꿍이 돼요. 캡슐마다 짝꿍의 이름이 나와요. (홀수면 한 명은 꽝!)', draw: '방장이 시상·추첨에 써요. 한 명씩 뽑아 열고 긁고, 남은 사람으로 계속 뽑아요.' };
+  document.querySelectorAll('#mode button').forEach(b => b.onclick = () => {
+    mode = b.dataset.m; document.querySelectorAll('#mode button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }); $('modehint').textContent = HINT[mode];
   });
   const mk = () => {
     const name = $('rn').value.trim(); if (!name) { $('rn').focus(); return; }
-    const id = hex(5); // 초대 링크용 방 ID
-    store.set('manitto:admin:' + id, { name, participants: [], assignments: null });
+    let id; do id = String(1000 + rnd(9000)); while (store.get('manitto:admin:' + id)); // 4자리 랜덤 숫자 접속 코드 = 방 ID
+    store.set('manitto:admin:' + id, { name, mode, participants: [], assignments: null, wins: [] });
     location.hash = '#/admin/' + id;
   };
   $('mk').onclick = mk; $('rn').onkeydown = e => { if (e.key === 'Enter') mk(); };
@@ -218,13 +369,13 @@ function viewHome() {
 const hosts = new Map(); // roomId -> { id, key, room, online, peer, status, retry, closed, ui }
 const hostSave = h => store.set(h.key, h.room);
 const hostDone = h => !!h.room.assignments;
-const hostPublicState = h => ({ t: 'state', room: h.room.name, list: h.room.participants.map(p => p.name), done: hostDone(h) });
+const hostPublicState = h => ({ t: 'state', room: h.room.name, mode: normMode(h.room.mode), on: h.room.participants.filter(p => p.token && h.online.has(p.token)).map(p => p.name), wins: (h.room.wins || []).map(w => ({ name: w.name, prize: w.prize || '' })), list: h.room.participants.map(p => p.name), done: hostDone(h) });
 const hostSend = (c, m) => { try { if (c.open) c.send(m); } catch { } };
 const hostBroadcast = h => h.online.forEach((c, tok) => h.room.participants.some(p => p.token === tok) ? hostSend(c, hostPublicState(h)) : hostSend(c, { t: 'kicked' }));
 function getHost(id) {
   const ex = hosts.get(id); if (ex) return ex.closed ? null : ex;
   const key = 'manitto:admin:' + id, room = store.get(key); if (!room) return null;
-  const h = { id, key, room, online: new Map(), peer: null, status: '연결 중…', retry: null, closed: false, ui: null };
+  const h = { id, key, room, chat: [], chatSeq: 0, lastChat: new Map(), online: new Map(), peer: null, status: '연결 중…', retry: null, closed: false, ui: null };
   hosts.set(id, h); hostStart(h); return h;
 }
 function hostStart(h) {
@@ -246,7 +397,7 @@ function hostStart(h) {
     if (h.closed) { conn.on('open', () => hostSend(conn, { t: 'gone' })); conn.on('data', () => hostSend(conn, { t: 'gone' })); return; }
     conn.on('data', m => {
       if (!m || typeof m.token !== 'string') return;
-      if (m.t === 'hello') return hostSend(conn, { t: 'hi' }); // 방이 열려 있는지 확인(입장 전)
+      if (m.t === 'hello') return hostSend(conn, { t: 'hi', room: h.room.name, mode: normMode(h.room.mode) }); // 방이 열려 있는지 확인(입장 전)
       if (m.t === 'ping') return hostSend(conn, { t: 'pong' });
       const room = h.room;
       if (m.t === 'join') {
@@ -259,7 +410,10 @@ function hostStart(h) {
           p = { name, token: m.token, drawn: false }; room.participants.push(p); hostSave(h);
         }
         token = p.token; h.online.set(token, conn);
-        hostSend(conn, hostPublicState(h)); ui() && ui().paintList(); hostBroadcast(h);
+        hostSend(conn, hostPublicState(h)); hostSend(conn, { t: 'chatlog', list: h.chat }); ui() && ui().paintList(); hostBroadcast(h);
+      } else if (m.t === 'chat') { // 대기실 채팅: 방장이 받아서 접속 중인 모두에게 중계(참가자 확인 + 0.6초 도배 방지 + 100자 제한)
+        const p = room.participants.find(x => x.token === m.token), now = Date.now(), text = maskBad(String(m.text || '').trim().slice(0, 100));
+        if (!p || !text || now - (h.lastChat.get(m.token) || 0) < 600) return; h.lastChat.set(m.token, now); hostChat(h, p.name, text);
       } else if (m.t === 'draw') {
         const p = room.participants.find(x => x.token === m.token);
         if (!p || !hostDone(h) || !room.assignments[p.name]) return;
@@ -267,8 +421,12 @@ function hostStart(h) {
         hostSend(conn, { t: 'result', target: room.assignments[p.name] });
       }
     });
-    conn.on('close', () => { if (token && h.online.get(token) === conn) h.online.delete(token); ui() && ui().paintList(); });
+    conn.on('close', () => { if (token && h.online.get(token) === conn) { h.online.delete(token); hostBroadcast(h); } ui() && ui().paintList(); }); // 연결이 끊기면 다른 참가자 화면의 표시도 바뀐다
   });
+}
+function hostChat(h, from, text) {
+  const msg = { t: 'chat', n: ++h.chatSeq, from, text }; h.chat.push(msg); if (h.chat.length > 60) h.chat.shift();
+  h.online.forEach(c => hostSend(c, msg)); h.ui && h.ui.paintChat && h.ui.paintChat();
 }
 function hostClose(h, after) { // 방 닫기: 참가자에게 closed 를 보내고, 도착할 시간을 준 뒤 정리. peer 는 destroy 하지 않고 유지 — 이후 접속자에게 'gone' 으로 응답
   h.online.forEach(c => hostSend(c, { t: 'closed' }));
@@ -285,33 +443,58 @@ function viewAdmin(id) {
   const room = h.room, online = h.online;
   const invite = `${location.origin}${location.pathname}#/j/${id}`;
   let reveal = false, dead = false, animating = false;
-  const done = () => !!room.assignments;
+  if (!room.wins) room.wins = [];
+  const done = () => !!room.assignments, pair = room.mode === 'pair', draw = room.mode === 'draw', minN = pair ? 2 : 3, canGo = n => n >= minN, won = n => room.wins.some(w => w.name === n);
+  let drawing = false; // 랜덤 뽑기 진행 중(손잡이 대기/공개 화면)
 
   const paintStatus = () => { const e = $('st'); if (e) e.textContent = h.status; };
-  const names = () => room.participants.map(p => p.name);
+  const names = () => room.participants.map(p => p.name).filter(n => !(draw && won(n))); // 랜덤 뽑기에서는 이미 뽑힌 사람은 통에서 빠진다
   function paintList() {
     const e = $('list'); if (!e || animating) return;
     if (G) G.setNames(names());
     const n = room.participants.length;
     const chip = (p, i) => done()
-      ? `<div class="chip"><span class="nm">${esc(p.name)}</span><span class="${reveal ? '' : 'blur'}">→ <b class="tgt">${esc(room.assignments[p.name] || '')}</b></span>${p.drawn ? '<i class="ok">✓</i>' : ''}</div>`
-      : `<div class="chip"><span class="dot ${p.token && online.has(p.token) ? 'on' : ''}"></span><span class="nm">${esc(p.name)}</span><button class="x rm" data-i="${i}" aria-label="${esc(p.name)} 삭제">×</button></div>`;
-    e.innerHTML = `<h2 class="t" style="font-size:20px;margin:6px 0 10px">${done() ? '배정 결과' : '대기실'} · ${n}명</h2>` +
+      ? `<div class="chip"><span class="nm">${esc(p.name)}</span><span class="${reveal ? '' : 'blur'}">${pair ? '↔' : '→'} <b class="tgt">${esc(room.assignments[p.name] || '')}</b></span>${p.drawn ? '<i class="ok">✓</i>' : ''}</div>`
+      : `<div class="chip ${draw && won(p.name) ? 'won' : ''}"><span class="dot ${p.token && online.has(p.token) ? 'on' : ''}"></span><span class="nm">${esc(p.name)}</span>${draw && won(p.name) ? '<i class="ok">🏆</i>' : ''}<button class="x rm" data-i="${i}" aria-label="${esc(p.name)} 삭제">×</button></div>`;
+    e.innerHTML = `<h2 class="t" style="font-size:20px;margin:6px 0 10px">${done() ? '배정 결과' : draw ? '추첨 후보' : '대기실'} · ${n}명${pair ? ' · 짝꿍' : draw ? ` · 남은 후보 ${names().length}명` : ''}</h2>` +
       (n ? `<div class="chips ${done() ? 'res' : ''}">${room.participants.map(chip).join('')}</div>` : '') +
       `<div class="center">${done()
-        ? `<button id="rv" class="btn sm alt">${reveal ? '가리기' : '누가 누구의 마니또? (보기)'}</button> <button id="cr" class="btn sm alt">결과 복사</button> <button id="img" class="btn sm alt">관계도 이미지 저장</button> <button id="rs" class="btn sm alt">처음부터</button>`
-        : `<button id="go" class="btn big" ${n < 3 ? 'disabled' : ''}>돌려서 배정하기!</button>`}</div>`;
+        ? `<button id="rv" class="btn sm alt">${reveal ? '가리기' : pair ? '누구와 누구가 짝꿍? (보기)' : '누가 누구의 마니또? (보기)'}</button> <button id="cr" class="btn sm alt">결과 복사</button>${pair ? '' : ' <button id="img" class="btn sm alt">관계도 이미지 저장</button>'} <button id="rs" class="btn sm alt">처음부터</button>`
+        : draw ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;align-items:center"><input id="prize" placeholder="상 이름 (선택, 예: 1등)" maxlength="20" style="max-width:250px" value="${esc(prizeText)}"><button id="go" class="btn big" ${names().length && !drawing ? '' : 'disabled'}>${drawing ? '뽑는 중…' : '추첨 시작!'}</button></div><p class="m" style="margin-top:8px">${drawing ? '손잡이를 돌려서 뽑아요!' : names().length ? '시작하면 손잡이를 돌려 한 명씩 뽑아요.' : '모든 후보를 뽑았어요.'}</p>${room.wins.length ? `<div style="text-align:left;margin-top:12px"><h3 class="t" style="font-size:18px;margin:6px 0 8px">🏆 당첨 기록</h3>${room.wins.map((w, k) => `<div class="pill"><span class="nm">${k + 1}. ${esc(w.name)}</span><span style="flex:none;opacity:.7">${esc(w.prize || '')}</span></div>`).join('')}<div class="center"><button id="wcopy" class="btn sm alt">결과 복사</button> <button id="wreset" class="btn sm alt" ${drawing ? 'disabled' : ''}>기록 지우기</button></div></div>` : ''}`
+        : `<button id="go" class="btn big" ${canGo(n) ? '' : 'disabled'}>돌려서 배정하기!</button>${pair && n % 2 ? `<p class="m" style="margin-top:8px">홀수 인원이라 한 명은 "${NOPAIR}"이 나와요.</p>` : ''}`}</div>`;
     e.querySelectorAll('.rm').forEach(b => b.onclick = () => { room.participants.splice(+b.dataset.i, 1); hostSave(h); paintAll(); hostBroadcast(h); });
     if ($('rv')) $('rv').onclick = () => { reveal = !reveal; paintList(); };
-    if ($('cr')) $('cr').onclick = ev => copy(`[${room.name}] 마니또 결과\n` + room.participants.map(p => `${p.name}님이 ${room.assignments[p.name]}님의 마니또`).join('\n'), ev.target);
+    if ($('cr')) $('cr').onclick = ev => copy(pair
+      ? `[${room.name}] 짝꿍 결과\n` + (() => { const seen = new Set(), L = []; room.participants.forEach(p => { if (seen.has(p.name)) return; const t = room.assignments[p.name]; seen.add(p.name); seen.add(t); L.push(`${p.name} ↔ ${t}`); }); return L.join('\n'); })()
+      : `[${room.name}] 마니또 결과\n` + room.participants.map(p => `${p.name}님이 ${room.assignments[p.name]}님의 마니또`).join('\n'), ev.target);
     if ($('img')) $('img').onclick = async ev => { const b = ev.target; b.disabled = true; try { await saveCycleImage(room); } finally { b.disabled = false; } };
-    if ($('rs')) $('rs').onclick = () => { if (confirm('배정을 지우고 대기실로 돌아갈까요?')) { room.assignments = null; room.participants.forEach(p => p.drawn = false); hostSave(h); reveal = false; paintAll(); hostBroadcast(h); } };
-    if ($('go')) $('go').onclick = runDraw;
+    if ($('rs')) $('rs').onclick = async () => { if (await confirmBox('처음부터 다시 할까요?', '배정을 지우고 대기실로 돌아가요.', '처음부터')) { room.assignments = null; room.participants.forEach(p => p.drawn = false); hostSave(h); reveal = false; paintAll(); hostBroadcast(h); } };
+    if ($('prize')) $('prize').oninput = e => { prizeText = e.target.value; };
+    if ($('wcopy')) $('wcopy').onclick = ev => copy(`[${room.name}] 추첨 결과\n` + room.wins.map((w, k) => `${k + 1}. ${w.name}${w.prize ? ' (' + w.prize + ')' : ''}`).join('\n'), ev.target);
+    if ($('wreset')) $('wreset').onclick = async () => { if (await confirmBox('기록을 지울까요?', '당첨 기록을 지우고 모두 다시 후보로 돌려요.', '지우기')) { room.wins = []; hostSave(h); hostBroadcast(h); paintList(); } };
+    if ($('go')) $('go').onclick = draw ? startDraw : runDraw;
+  }
+  let prizeText = '';
+  /* 랜덤 뽑기: 당첨자는 crypto 난수로 먼저 정하고 → 방장이 손잡이를 돌리면 그 캡슐이 나온다 → 열고 긁어 공개 → 다음 뽑기/종료 */
+  async function startDraw() {
+    if (drawing || !G) return; sfx.unlock(); sfx.coin(); drawing = true; paintList();
+    const step = () => new Promise(res => {
+      const cands = names(); if (!cands.length) return res('end'); G.setNames(cands); G.leds('ready');
+      G.enableKnob(async () => {
+        const winner = cands[rnd(cands.length)], prize = prizeText.trim().slice(0, 20), info = await G.dispense(winner); await sleep(250); if (info && info.el) info.el.remove();
+        const r = await hostReveal({ col: info ? info.col : colOf(winner), title: (prize ? prize + ' ' : '') + '당첨 캡슐이 나왔어요!', small: prize || '오늘의 주인공', target: winner, last: cands.length <= 1,
+          onRevealed: () => { room.wins.push({ name: winner, prize, t: Date.now() }); hostSave(h); hostBroadcast(h); paintList(); } });
+        G.leds(''); res(r);
+      });
+    });
+    let r; do { r = await step(); } while (r === 'next' && !dead); // '종료'를 누르거나 후보가 없을 때까지 반복
+    drawing = false; if (G) { G.disableKnob(); G.leds(''); } if (!dead) paintList();
   }
   async function runDraw() {
     sfx.unlock(); sfx.coin();
     const order = shuffle(names()), as = {};
-    order.forEach((n, i) => as[n] = order[(i + 1) % order.length]);
+    if (room.mode === 'pair') order.forEach((n, i) => as[n] = (i ^ 1) < order.length ? order[i ^ 1] : NOPAIR); // 짝꿍: (0,1)(2,3)… 서로가 서로를 가리킨다. 홀수면 마지막 한 명은 꽝
+    else order.forEach((n, i) => as[n] = order[(i + 1) % order.length]);
     room.assignments = as; room.participants.forEach(p => p.drawn = false); hostSave(h); hostBroadcast(h);
     animating = true; if ($('addbox')) $('addbox').remove();
     $('list').innerHTML = `<div class="status" id="ast"></div>`;
@@ -320,30 +503,36 @@ function viewAdmin(id) {
   }
   function paintAll() {
     if (animating) return;
-    $app.innerHTML = `<div class="cols admin ${done() ? 'nomach' : ''}">${done() ? '' : '<div class="col-m"><div id="mhost"></div></div>'}<div class="col-p">
-      <div id="ahead"><div style="display:flex;justify-content:space-between;align-items:center"><a class="btn sm alt" href="#/" style="margin:0">← 홈</a><button class="btn sm alt" id="close" style="margin:0">방 닫기</button></div><h2 class="t" style="margin-top:6px">${esc(room.name)}</h2><p class="m" id="st">${esc(h.status)}</p>
-      ${done() ? '' : `<div class="pill" style="margin-top:12px"><span class="nm" style="font-size:14px">${esc(invite)}</span><button class="btn sm" id="cpi" style="margin:0">초대 링크 복사</button></div>`}</div>
+    $app.innerHTML = `<div class="cols admin ${done() ? 'nomach' : ''}">${done() ? '' : '<div class="col-m"><div class="wrow" id="wrow"><div id="mhost"></div><div class="chat side" id="achat"><div class="clog" id="aclog"></div><div class="crow"><input id="acin" placeholder="대기 중인 참가자에게 말하기" maxlength="100"><button class="btn sm" id="acsend" style="margin:0;flex:none">전송</button></div></div></div></div>'}<div class="col-p">
+      <div id="ahead"><div style="display:flex;justify-content:space-between;align-items:center"><a class="btn sm alt" href="#/" style="margin:0">← 홈</a><button class="btn sm alt" id="close" style="margin:0">방 닫기</button></div><h2 class="t" style="margin-top:6px">${esc(room.name)} <span class="tbadge t-${normMode(room.mode)}">${TYPE_SHORT[normMode(room.mode)]}</span></h2><p class="m" id="st">${esc(h.status)}</p>
+      ${done() ? '' : `<div class="pill" style="margin-top:12px"><span style="flex:none;white-space:nowrap;font-size:14px">접속 코드 <b style="font-size:26px;letter-spacing:4px">${esc(id)}</b></span><span style="white-space:nowrap"><button class="btn sm" id="cpc" style="margin:0">코드 복사</button> <button class="btn sm alt" id="cpi" style="margin:0 0 0 6px">링크 복사</button></span></div>`}</div>
       <div id="abody">${done() ? '' : `<div id="addbox"><div style="display:flex;gap:8px"><input id="mn" placeholder="앱을 못 쓰는 사람 이름 직접 추가" maxlength="20"><button class="btn sm alt" id="addm" style="margin:0;flex:none">추가</button></div><p class="err" id="er"></p></div>`}
       <div id="list"></div></div></div></div>`;
-    if ($('mhost')) mount(names(), { max: 1.1 }); // 배정 완료 후에는 머신 없이 결과 목록만
-    $('close').onclick = () => {
-      if (!confirm('방을 닫을까요? 참가자 접속이 끊기고, 아직 뽑지 않은 사람은 뽑을 수 없어요. 방과 결과가 이 브라우저에서 삭제됩니다.')) return;
+    if ($('mhost')) { const gm = mount(names(), { max: 1.1 }); gm.onFit = () => sizeChatFor($('achat'), $('wrow')); gm.fit(); } // 배정 완료 후에는 머신 없이 결과 목록만
+    $('close').onclick = async () => {
+      if (!await confirmBox('방을 닫을까요?', '참가자 접속이 끊기고, 아직 뽑지 않은 사람은 뽑을 수 없어요. 방과 결과가 이 브라우저에서 삭제됩니다.', '방 닫기')) return;
       $('close').disabled = true; hostClose(h, () => { location.hash = '#/'; });
     };
     if (!done()) {
-      $('cpi').onclick = e => copy(invite, e.target);
+      $('cpc').onclick = e => copy(id, e.target); $('cpi').onclick = e => copy(invite, e.target);
       const add = () => {
         const n = $('mn').value.trim(); if (!n) return;
         if (room.participants.some(p => p.name === n)) { $('er').textContent = '이미 있는 이름이에요.'; return; }
         room.participants.push({ name: n, token: null }); hostSave(h); $('mn').value = ''; $('er').textContent = ''; paintList(); hostBroadcast(h);
       };
       $('addm').onclick = add; $('mn').onkeydown = e => { if (e.key === 'Enter') add(); };
+      const say = () => { const t = $('acin').value.trim(); if (!t) return; hostChat(h, '방장', maskBad(t.slice(0, 100))); $('acin').value = ''; };
+      $('acsend').onclick = say; $('acin').onkeydown = e => { if (e.key === 'Enter') say(); };
     }
-    paintList();
+    paintList(); paintChat();
   }
-  const ui = { paintStatus, paintList }; h.ui = ui; // 이 화면이 열려 있는 동안만 연결 이벤트를 화면에 반영
+  function paintChat() {
+    const e = $('aclog'); if (!e) return; const nb = e.scrollTop + e.clientHeight >= e.scrollHeight - 8;
+    e.innerHTML = h.chat.map(m => `<div class="msg ${m.from === '방장' ? 'me' : ''}"><b>${esc(m.from)}</b> ${esc(maskBad(m.text))}</div>`).join('') || '<p class="m">대기실 채팅이에요. 참가자와 대화할 수 있어요.</p>'; if (nb) e.scrollTop = e.scrollHeight;
+  }
+  const ui = { paintStatus, paintList, paintChat }; h.ui = ui; // 이 화면이 열려 있는 동안만 연결 이벤트를 화면에 반영
   paintAll();
-  cleanup = () => { dead = true; if (h.ui === ui) h.ui = null; }; // 화면을 떠나도 연결(peer)은 유지한다
+  cleanup = () => { dead = true; document.querySelectorAll('.hrv').forEach(n => n.remove()); if (h.ui === ui) h.ui = null; }; // 화면을 떠나도 연결(peer)은 유지한다
 }
 
 /* ---------- 참가자 ---------- */
@@ -352,8 +541,22 @@ function viewJoin(id) {
   let u = store.get(key), peer, conn, dead = false, retry, phase, prevDone = null, pending = null, shuffling = false;
   const stKey = 'manitto:state:' + id; // 마지막으로 받은 방 상태 — 새로고침 직후 방장 응답 전에도 참가자 목록을 바로 보여준다
   const cached = store.get(stKey) || {};
-  const V = { room: cached.room || '마니또 방', list: Array.isArray(cached.list) ? cached.list : [], done: !!cached.done, err: '', conn: '연결 중…', col: null, rect: null };
+  const V = { room: cached.room || '', mode: normMode(cached.mode), wins: [], on: [], list: Array.isArray(cached.list) ? cached.list : [], done: !!cached.done, err: '', conn: '연결 중…', col: null, rect: null };
   const saveU = () => store.set(key, u);
+  let hp = null, dispensing = false, chat = []; // 대기실: 캡슐 무기 놀이 / 캡슐 배출 중 여부 / 채팅 기록
+  function paintChat() {
+    const e = $('wclog'); if (!e) return; const nb = e.scrollTop + e.clientHeight >= e.scrollHeight - 8;
+    e.innerHTML = chat.map(m => `<div class="msg ${u && m.from === u.name ? 'me' : ''}"><b>${esc(m.from)}</b> ${esc(maskBad(m.text))}</div>`).join('') || '<p class="m">첫 메시지를 남겨 보세요!</p>'; if (nb) e.scrollTop = e.scrollHeight;
+  }
+  async function giveCapsule() { // 대기 중 손잡이를 한 바퀴 돌리면 입장한 사람의 캡슐이 하나 나온다(배정과 무관한 놀이). 나온 캡슐은 던질 수 있다
+    if (!G || !hp || dispensing || !V.list.length) return; dispensing = true;
+    try { const info = await G.dispense(); if (info && info.el && hp) { const rc = info.el.getBoundingClientRect(); info.el.remove(); hp.addBall(info, rc); const hint = $('whint'); if (hint) hint.textContent = `${info.name}님의 캡슐이 나왔어요! 꾹 눌러서 열어보세요 (던질 수도 있어요)`; } }
+    finally { dispensing = false; if (G) G.setNames(V.list); } // 뽑힌 캡슐은 다시 통에 채워 넣는다
+  }
+  const sizeChat = () => sizeChatFor($('wchat'), $('wrow'));
+  function leaveWait() { // 대기 화면을 떠날 때 놀이 정리
+    if (hp) { hp.destroy(); hp = null; } const row = $('wrow'); if (row) { const mh = $('mhost'); if (mh) row.before(mh); row.remove(); } if (G) { G.setPlay(false); G.onLap = null; G.onFit = null; G.fit(); }
+  }
   const dropState = () => store.del(stKey);
 
   function setPhase(p) { if (p !== phase) window.scrollTo(0, 0); phase = p; render(); }
@@ -364,19 +567,37 @@ function viewJoin(id) {
   }
   function render() {
     if (phase === 'capsule' || phase === 'opened') return showReveal(phase === 'opened');
-    ensureStage(); const T = $('ptitle'), S = $('psub'), B = $('pbody'); if (G) G.setNames(V.list);
-    B.style.order = phase === 'name' ? -1 : 0; // 이름 입력 때는 입력창을 머신 위로 (모바일에서 안 가려지게)
-    if (phase === 'name') {
-      T.textContent = '마니또 뽑기!'; S.textContent = V.room;
+    if (phase === 'name') { // 입장 화면: 머신 없이 방 이름 + 종류, 이름 입력, 입장 버튼만
+      if (!($('pbody') && !$('mhost'))) { killG(); $app.innerHTML = `<div class="solo center"><h2 class="t" id="ptitle"></h2><p class="m" id="psub"></p><div id="pbody"></div></div>`; }
+      const T = $('ptitle'), S = $('psub'), B = $('pbody');
+      T.textContent = V.room || '방 확인 중…'; S.textContent = V.room ? MODE_LABEL[V.mode] : '';
+      if ($('nm')) { B.querySelector('.err').textContent = V.err; return; } // 이미 그려져 있으면 입력 중인 이름을 지우지 않는다
       B.innerHTML = `<div style="margin-top:20px"><input id="nm" placeholder="내 이름" maxlength="20"></div><p class="err">${esc(V.err)}</p><button class="btn big" id="en">입장하기</button>`;
       const go = () => { const n = $('nm').value.trim(); if (!n) return; sfx.unlock(); sfx.coin(); u = { name: n, token: hex(16), result: null, opened: false }; saveU(); V.err = ''; dead = false; attempt = 0; setPhase('wait');
         if (conn && conn.open) { V.conn = '입장 중…'; try { conn.send({ t: 'join', name: u.name, token: u.token }); } catch { connect(); } } // 미리 맺어 둔 연결로 바로 입장
         else if (!peer) connect(); /* 연결 중이면 열리는 즉시 join 이 전송된다 */ };
       $('en').onclick = go; $('nm').onkeydown = e => { if (e.key === 'Enter') go(); };
-    } else if (phase === 'wait') {
+      return;
+    }
+    if (phase !== 'wait') leaveWait();
+    ensureStage(); const T = $('ptitle'), S = $('psub'), B = $('pbody'); if (G) G.setNames(V.list);
+    if (phase === 'wait') {
       T.textContent = '대기 중이에요'; S.textContent = `${V.room} · ${u.name}님, 환영해요!`;
-      B.innerHTML = `<div class="row">${V.list.map(n => `<span class="badge ${n === u.name ? 'me' : ''}">${esc(n)}</span>`).join('')}</div>
-        <p class="m" style="margin-top:14px">${esc(V.conn)}</p><p class="err">${esc(V.err)}</p>`;
+      if (!$('wlist')) { // 한 번만 만들어 두고 상태가 바뀌어도 다시 그리지 않는다
+        B.innerHTML = `<p class="m" id="wwins" style="margin:4px 0 0;font-weight:700"></p><p class="m" id="whint" style="margin:4px 0 0">손잡이를 돌려 캡슐을 뽑고, 꾹 눌러 열어보세요!<br>나온 무기로 화면을 마음껏 부수면서 기다려주세요.</p><div class="row" id="wlist"></div><p class="m" id="wlegend" style="margin:6px 0 0;font-size:13px"><i class="od on"></i>연결됨 &nbsp;<i class="od"></i>연결 안 됨</p><p class="m" id="wconn" style="margin-top:10px"></p><p class="err" id="werr"></p>`;
+      }
+      if ($('wwins')) $('wwins').textContent = V.wins && V.wins.length ? '🏆 ' + V.wins.map(w => (w.prize ? w.prize + ' ' : '') + w.name).join(' · ') : '';
+      $('wlist').innerHTML = V.list.map(n => `<span class="badge ${n === u.name ? 'me' : ''}" title="${V.on.includes(n) ? '연결됨' : '연결 안 됨'}"><i class="od ${V.on.includes(n) || (n === u.name && /연결됨/.test(V.conn)) ? 'on' : ''}"></i>${esc(n)}</span>`).join(''); $('wconn').textContent = V.conn; $('werr').textContent = V.err;
+      if (!$('wrow')) { // 머신 옆에 머신과 같은 높이의 채팅창 (좁은 화면에서는 아래로)
+        const row = document.createElement('div'); row.id = 'wrow'; row.className = 'wrow'; const mh = $('mhost'); mh.before(row); row.appendChild(mh);
+        const c = document.createElement('div'); c.className = 'chat side'; c.id = 'wchat'; c.innerHTML = '<div class="clog" id="wclog"></div><div class="crow"><input id="wcin" placeholder="대기 중인 사람들과 채팅" maxlength="100"><button class="btn sm" id="wcsend" style="margin:0;flex:none">전송</button></div>'; row.appendChild(c);
+        const say = () => { const t = $('wcin').value.trim(); if (!t || !conn || !conn.open) return; try { conn.send({ t: 'chat', token: u.token, text: t }); } catch { } $('wcin').value = ''; };
+        $('wcsend').onclick = say; $('wcin').onkeydown = e => { if (e.key === 'Enter') say(); }; paintChat();
+        if (G) { G.onFit = sizeChat; G.fit(); } // 채팅창 높이 = 머신 윗면부터 다리 끝까지
+      }
+      if (!hp) hp = new SmashPlay({ onEquip: w => { const hint = $('whint'); if (hint) hint.textContent = `${w.icon} ${w.name}이(가) 나왔어요! ${w.tip}`; } });
+      if (G) G.onLap = giveCapsule;
+      if (G) G.setPlay(true);
     } else if (phase === 'shuffle') {
       T.textContent = '쾅쾅 섞는 중!'; S.textContent = '';
       B.innerHTML = `<div class="status" id="ast"></div>`;
@@ -408,7 +629,7 @@ function viewJoin(id) {
     $app.innerHTML = `<div class="reveal" id="rvp"><div class="rv-dim"></div><p class="m" id="rt">${esc(u.name)}님의 캡슐이 나왔어요</p>
       <div class="rv-stage ${still ? 'open' : ''}" id="rs"><div class="rv-glow"></div><div class="rv-flash"></div><div class="rv-shadow"></div>
       <div class="rv-cap c${col} ${still ? 'still open' : ''} ${rv ? 'revealed' : ''}" id="rc" style="--c:${COLS[col]}"><div class="rh bot"></div><div class="seam"></div>
-      <div class="card"><div class="card-in"><small>${esc(subj(u.name))} 챙겨줄 사람</small><div class="scr"><b style="font-size:${fs}px">${[...target].map((ch, i) => `<span style="--i:${i}">${esc(ch)}</span>`).join('')}</b>${rv ? '' : '<canvas id="foil"></canvas>'}</div></div></div><div class="rh top"></div></div></div>
+      <div class="card"><div class="card-in"><small>${V.mode === 'pair' ? (target === NOPAIR ? '이번에는…' : esc(u.name) + '님의 짝꿍') : esc(subj(u.name)) + ' 챙겨줄 사람'}</small><div class="scr"><b style="font-size:${fs}px">${[...target].map((ch, i) => `<span style="--i:${i}">${esc(ch)}</span>`).join('')}</b>${rv ? '' : '<canvas id="foil"></canvas>'}</div></div></div><div class="rh top"></div></div></div>
       <div class="status" id="hint" style="font-size:22px">${still ? (rv ? '' : '카드를 긁어서 이름을 확인하세요!') : '캡슐을 잡아당기거나 톡 눌러보세요'}</div>
       <button class="btn sm alt" id="skip" style="display:none">한 번에 보기</button>
       <button class="btn sm" id="save" style="display:none">이미지 저장</button></div>`;
@@ -475,7 +696,7 @@ function viewJoin(id) {
   }
   function showSave() { // 이름을 확인한 뒤에만 노출. 이미지는 미리 만들어 둬야 iOS 에서 탭 직후 공유 시트가 막히지 않는다
     const b = $('save'); if (!b) return; const target = u.result || '', col = V.col ?? u.col ?? colOf(u.result || u.name);
-    const ready = renderResultImage(u.name, target, col, V.room); ready.catch(() => { });
+    const ready = renderResultImage(u.name, target, col, V.room, V.mode); ready.catch(() => { });
     b.style.display = '';
     b.onclick = async () => {
       if (b.disabled) return; b.disabled = true; const o = b.textContent;
@@ -492,7 +713,7 @@ function viewJoin(id) {
   }
 
   function onState(m) {
-    V.room = m.room; V.list = m.list; V.err = ''; V.done = m.done; store.set(stKey, { room: m.room, list: m.list, done: m.done });
+    V.room = m.room; V.mode = normMode(m.mode); V.wins = Array.isArray(m.wins) ? m.wins : []; V.on = Array.isArray(m.on) ? m.on : []; V.list = m.list; V.err = ''; V.done = m.done; store.set(stKey, { room: m.room, mode: V.mode, list: m.list, done: m.done });
     const was = prevDone; prevDone = m.done;
     if (!m.done) {
       if (G) G.hideNames(false);
@@ -535,16 +756,18 @@ function viewJoin(id) {
       if (my !== gen) return; if (Date.now() - lastRx > 25000) return fail('방장 응답이 없어요', my);
       try { conn && conn.open && conn.send({ t: 'ping', token: u ? u.token : 'anon' }); } catch { }
     }, 8000); }
-    if (m.t === 'hi') { V.conn = '🟢 연결됨'; if (phase === 'wait') render(); }
+    if (m.t === 'hi') { V.conn = '🟢 연결됨'; if (typeof m.room === 'string') { V.room = m.room; V.mode = normMode(m.mode); if (!u) store.set(stKey, { room: V.room, mode: V.mode, list: V.list, done: V.done }); } if (phase === 'wait' || phase === 'name') render(); }
     else if (m.t === 'state') { joined = true; V.conn = '🟢 연결됨'; onState(m); }
     else if (m.t === 'result') { u.result = m.target; saveU(); if (pending) pending.res(); }
     else if (m.t === 'err') { V.err = m.msg; if (m.retryName) { u = null; store.del(key); dead = true; teardown(); setPhase('name'); return; } if (phase === 'wait') render(); }
+    else if (m.t === 'chat') { chat.push({ from: String(m.from || ''), text: String(m.text || '') }); if (chat.length > 60) chat.shift(); paintChat(); }
+    else if (m.t === 'chatlog') { chat = Array.isArray(m.list) ? m.list.slice(-60).map(x => ({ from: String(x.from || ''), text: String(x.text || '') })) : []; paintChat(); }
     else if (m.t === 'closed') closedByHost();
     else if (m.t === 'kicked') { u = null; store.del(key); dropState(); dead = true; teardown(); V.err = '방장이 방에서 내보냈어요.'; setPhase('name'); }
   }
   function connect() {
     if (dead) return; clearTimeout(retry); teardown(); const my = gen;
-    if (!/^[0-9a-f]{10}$/.test(id || '')) return notFound();
+    if (!/^([0-9]{4}|[0-9a-f]{10})$/.test(id || '')) return notFound(); // 4자리 숫자 코드(새 방) 또는 이전 10자리 hex
     V.conn = attempt ? `방장에게 다시 연결 중… (${attempt}회째)` : '방장에게 연결 중…'; if (phase === 'wait') render();
     connStart = Date.now(); const pr = peer = new Peer(PEER_OPTS);
     connTimer = setTimeout(() => fail('방장과 연결되지 않았어요(네트워크가 막혀 있을 수 있어요)', my, 'timeout'), 15000);
@@ -572,7 +795,7 @@ function viewJoin(id) {
 
   if (!u) { setPhase('name'); connect(); } // 이름 입력 화면을 바로 보여주고, 그동안 방장 연결을 미리 맺는다
   else { if (u.opened) setPhase('opened'); else { setPhase('wait'); } connect(); }
-  cleanup = () => { dead = true; clearTimeout(retry); removeEventListener('online', wake); document.removeEventListener('visibilitychange', onVis); teardown(); };
+  cleanup = () => { dead = true; if (hp) hp.destroy(); clearTimeout(retry); removeEventListener('online', wake); document.removeEventListener('visibilitychange', onVis); teardown(); };
 }
 
 // 이 탭에 저장된 방은 화면과 상관없이 열어 둔다 (홈에 있어도, 다른 방을 보고 있어도 참가자가 접속 가능)
