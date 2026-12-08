@@ -16,6 +16,12 @@ const peerId = room => 'manitto-' + room;
 const colOf = s => [...String(s)].reduce((a, c) => a + c.charCodeAt(0), 0) % 5;
 const copy = async (t, btn) => { try { await navigator.clipboard.writeText(t); } catch { prompt('복사하세요', t); } if (btn) { const o = btn.textContent; btn.textContent = '복사됨!'; setTimeout(() => btn.textContent = o, 1200); } };
 function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = rnd(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+/* ---------- 안내 팝업 (페이지를 이동해도 유지되도록 body에 붙인다) ---------- */
+function notice(title, msg) {
+  const d = document.createElement('div'); d.className = 'modal'; d.setAttribute('role', 'alertdialog'); d.setAttribute('aria-modal', 'true');
+  d.innerHTML = `<div class="modal-box"><h2 class="t">${esc(title)}</h2><p class="m" style="margin-top:10px">${esc(msg)}</p><button class="btn" id="mok">확인</button></div>`;
+  document.body.appendChild(d); const ok = d.querySelector('#mok'); ok.onclick = () => d.remove(); ok.focus();
+}
 /* ---------- 머신 / 효과 ---------- */
 let G = null;
 const killG = () => { if (G) { G.destroy(); G = null; } };
@@ -111,7 +117,7 @@ addEventListener('hashchange', route);
 function viewHome() {
   const rooms = Object.keys(localStorage).filter(k => k.startsWith('manitto:admin:')).map(k => ({ id: k.slice(14), ...store.get(k) }));
   $app.innerHTML = `<div class="cols"><div class="col-p">
-    <h1>마니또<br>뽑기!</h1><p class="m" style="margin-top:14px">돌려서 뽑으면 내 마니또 대상이 나와요.<br>본인과 방장만 볼 수 있어요.</p>
+    <h1>마니또 뽑기!</h1><p class="m" style="margin-top:14px">돌려서 뽑으면 내 마니또 대상이 나와요.<br>본인과 방장만 볼 수 있어요.</p>
     <div style="margin-top:24px"><input id="rn" placeholder="방 이름 (예: 3팀 송년회)" maxlength="30"></div>
     <div class="center"><button class="btn big" id="mk">방 만들기</button></div>
     ${rooms.length ? `<p class="m" style="margin:26px 0 8px">내가 만든 방</p>${rooms.map(r => `<div class="pill"><span class="nm">${esc(r.name)}</span><span style="white-space:nowrap"><a class="btn sm alt" href="#/admin/${r.id}" style="margin:0">열기</a> <button class="btn sm alt del" data-id="${r.id}" style="margin:0 0 0 6px">삭제</button></span></div>`).join('')}` : ''}
@@ -216,7 +222,8 @@ function viewAdmin(id) {
     if ($('mhost')) mount(names(), { max: 1.1 }); // 배정 완료 후에는 머신 없이 결과 목록만
     $('close').onclick = () => {
       if (!confirm('방을 닫을까요? 참가자 접속이 끊기고, 아직 뽑지 않은 사람은 뽑을 수 없어요. 방과 결과가 이 브라우저에서 삭제됩니다.')) return;
-      online.forEach(c => send(c, { t: 'closed' })); store.del(key); location.hash = '#/';
+      const btn = $('close'); btn.disabled = true; online.forEach(c => send(c, { t: 'closed' }));
+      setTimeout(() => { store.del(key); location.hash = '#/'; }, 600); // 참가자에게 closed 가 도착하기 전에 연결(peer.destroy)이 끊기지 않게 잠깐 기다린다
     };
     if (!done()) {
       $('cpi').onclick = e => copy(invite, e.target);
@@ -237,8 +244,11 @@ function viewAdmin(id) {
 function viewJoin(id) {
   const key = 'manitto:user:' + id;
   let u = store.get(key), peer, conn, dead = false, retry, phase, prevDone = null, pending = null, shuffling = false;
-  const V = { room: '마니또 방', list: [], err: '', conn: '연결 중…', col: null, rect: null };
+  const stKey = 'manitto:state:' + id; // 마지막으로 받은 방 상태 — 새로고침 직후 방장 응답 전에도 참가자 목록을 바로 보여준다
+  const cached = store.get(stKey) || {};
+  const V = { room: cached.room || '마니또 방', list: Array.isArray(cached.list) ? cached.list : [], done: !!cached.done, err: '', conn: '연결 중…', col: null, rect: null };
   const saveU = () => store.set(key, u);
+  const dropState = () => store.del(stKey);
 
   function setPhase(p) { if (p !== phase) window.scrollTo(0, 0); phase = p; render(); }
   function ensureStage() {
@@ -363,7 +373,7 @@ function viewJoin(id) {
   }
 
   function onState(m) {
-    V.room = m.room; V.list = m.list; V.err = ''; V.done = m.done;
+    V.room = m.room; V.list = m.list; V.err = ''; V.done = m.done; store.set(stKey, { room: m.room, list: m.list, done: m.done });
     const was = prevDone; prevDone = m.done;
     if (!m.done) {
       if (G) G.hideNames(false);
@@ -386,8 +396,8 @@ function viewJoin(id) {
         if (m.t === 'state') onState(m);
         else if (m.t === 'result') { u.result = m.target; saveU(); if (pending) pending.res(); }
         else if (m.t === 'err') { V.err = m.msg; if (m.retryName) { u = null; store.del(key); dead = true; setPhase('name'); return; } if (phase === 'wait') render(); }
-        else if (m.t === 'closed') { dead = true; if (!u.opened) { killG(); $app.innerHTML = '<div class="solo center"><h2 class="t">방이 닫혔어요</h2><p class="m">방장이 방을 닫았어요.</p><a class="btn sm alt" href="#/">홈으로</a></div>'; } }
-        else if (m.t === 'kicked') { u = null; store.del(key); dead = true; V.err = '방장이 방에서 내보냈어요.'; setPhase('name'); }
+        else if (m.t === 'closed') { dead = true; clearTimeout(retry); dropState(); if (!u.opened) store.del(key); /* 이미 연 결과는 보존 */ location.hash = '#/'; notice('방이 닫혔어요', '방장이 방을 닫아서 방에서 나왔어요. 타이틀 화면으로 돌아갑니다.'); }
+        else if (m.t === 'kicked') { u = null; store.del(key); dropState(); dead = true; V.err = '방장이 방에서 내보냈어요.'; setPhase('name'); }
       });
       conn.on('close', () => { if (!dead) { V.conn = '🟡 연결이 끊겼어요. 다시 연결 중…'; if (phase === 'wait') render(); retry = setTimeout(connect, 3000); } });
     });
