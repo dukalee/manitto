@@ -7,12 +7,31 @@ const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.to
 const rnd = n => { const a = new Uint32Array(1); const lim = 2 ** 32 - (2 ** 32 % n); do crypto.getRandomValues(a); while (a[0] >= lim); return a[0] % n; };
 const rf = () => rnd(1000) / 1000 - .5;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* 저장소: 브라우저에 흔적이 남지 않도록 localStorage 는 쓰지 않는다. sessionStorage 는 탭을 닫으면 사라지고, 새로고침에서는 유지된다. */
 const store = {
-  get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
-  del: k => localStorage.removeItem(k),
+  get: k => { try { return JSON.parse(sessionStorage.getItem(k)); } catch { return null; } },
+  set: (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch { } },
+  del: k => { try { sessionStorage.removeItem(k); } catch { } },
+  keys: () => { try { return Object.keys(sessionStorage); } catch { return []; } },
 };
+try { Object.keys(localStorage).filter(k => k.startsWith('manitto:')).forEach(k => localStorage.removeItem(k)); } catch { } // 이전 버전이 localStorage 에 남긴 항목 정리
 const peerId = room => 'manitto-' + room;
+/* WebRTC 연결 설정 — STUN 여러 개 + TURN(중계). 방화벽/모바일 데이터처럼 직접 연결이 막힌 망은 TURN 이 필요하다.
+   TURN_EXTRA 에 직접 구한 TURN 서버(특히 turns:…:443?transport=tcp)를 넣으면 가장 먼저 시도한다. */
+const TURN_EXTRA = []; // 예: [{ urls: ['turns:turn.example.com:443?transport=tcp'], username: '…', credential: '…' }]
+const PEER_OPTS = {
+  debug: 0,
+  config: {
+    iceCandidatePoolSize: 4,
+    iceServers: [
+      ...TURN_EXTRA,
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+      { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
+      { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turns:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
+    ],
+  },
+};
+const FATAL_PEER_ERRORS = ['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed', 'ssl-unavailable', 'invalid-id', 'browser-incompatible'];
 const colOf = s => [...String(s)].reduce((a, c) => a + c.charCodeAt(0), 0) % 5;
 const copy = async (t, btn) => { try { await navigator.clipboard.writeText(t); } catch { prompt('복사하세요', t); } if (btn) { const o = btn.textContent; btn.textContent = '복사됨!'; setTimeout(() => btn.textContent = o, 1200); } };
 function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = rnd(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }
@@ -115,7 +134,7 @@ addEventListener('hashchange', route);
 
 /* ---------- 홈 ---------- */
 function viewHome() {
-  const rooms = Object.keys(localStorage).filter(k => k.startsWith('manitto:admin:')).map(k => ({ id: k.slice(14), ...store.get(k) }));
+  const rooms = store.keys().filter(k => k.startsWith('manitto:admin:')).map(k => ({ id: k.slice(14), ...store.get(k) }));
   $app.innerHTML = `<div class="cols"><div class="col-p">
     <h1>마니또 뽑기!</h1><p class="m" style="margin-top:14px">돌려서 뽑으면 내 마니또 대상이 나와요.<br>본인과 방장만 볼 수 있어요.</p>
     <div style="margin-top:24px"><input id="rn" placeholder="방 이름 (예: 3팀 송년회)" maxlength="30"></div>
@@ -148,17 +167,24 @@ function viewAdmin(id) {
   const broadcast = () => online.forEach((c, tok) => room.participants.some(p => p.token === tok) ? send(c, publicState()) : send(c, { t: 'kicked' }));
 
   function start() {
-    peer = new Peer(peerId(id));
-    peer.on('open', () => { status = '🟢 방 열림 — 참가자 접속 가능'; paintStatus(); });
-    peer.on('error', e => {
+    if (dead) return; clearTimeout(retry); try { peer && peer.destroy(); } catch { }
+    const me = peer = new Peer(peerId(id), PEER_OPTS);
+    me.on('open', () => { if (peer !== me) return; status = '🟢 방 열림 — 참가자 접속 가능'; paintStatus(); });
+    me.on('error', e => {
+      if (peer !== me) return;
+      // 참가자 한 명의 연결 실패(webrtc 등)로 방 전체를 끊지 않는다 — 치명적인 오류일 때만 다시 연다
+      if (!FATAL_PEER_ERRORS.includes(e.type)) return;
       status = e.type === 'unavailable-id' ? '🟡 이전 연결이 정리되길 기다리는 중… (자동 재시도)' : '🔴 연결 오류: ' + e.type + ' (자동 재시도)';
-      paintStatus(); try { peer.destroy(); } catch { } if (!dead) retry = setTimeout(start, 4000);
+      paintStatus(); try { me.destroy(); } catch { } if (!dead) retry = setTimeout(start, 4000);
     });
-    peer.on('disconnected', () => { status = '🟡 중계 서버 재연결 중…'; paintStatus(); try { peer.reconnect(); } catch { } });
-    peer.on('connection', conn => {
+    me.on('close', () => { if (peer !== me || dead) return; status = '🟡 방을 다시 여는 중…'; paintStatus(); clearTimeout(retry); retry = setTimeout(start, 2000); });
+    me.on('disconnected', () => { if (peer !== me) return; status = '🟡 중계 서버 재연결 중…'; paintStatus(); try { me.reconnect(); } catch { } });
+    me.on('connection', conn => {
       let token = null;
+      conn.on('error', () => { });
       conn.on('data', m => {
         if (!m || typeof m.token !== 'string') return;
+        if (m.t === 'ping') return send(conn, { t: 'pong' });
         if (m.t === 'join') {
           const name = String(m.name || '').trim().slice(0, 20);
           let p = room.participants.find(x => x.token === m.token);
@@ -236,8 +262,14 @@ function viewAdmin(id) {
     }
     paintList();
   }
+  const wakeHost = () => { // 절전/네트워크 전환 후 돌아왔을 때 방을 다시 연다
+    if (dead || !peer) return;
+    if (peer.destroyed) start(); else if (peer.disconnected) { try { peer.reconnect(); } catch { } }
+  };
+  const onVis = () => { if (!document.hidden) wakeHost(); };
+  addEventListener('online', wakeHost); document.addEventListener('visibilitychange', onVis);
   paintAll(); start();
-  cleanup = () => { dead = true; clearTimeout(retry); try { peer && peer.destroy(); } catch { } };
+  cleanup = () => { dead = true; clearTimeout(retry); removeEventListener('online', wakeHost); document.removeEventListener('visibilitychange', onVis); try { peer && peer.destroy(); } catch { } };
 }
 
 /* ---------- 참가자 ---------- */
@@ -263,7 +295,7 @@ function viewJoin(id) {
     if (phase === 'name') {
       T.textContent = '마니또 뽑기!'; S.textContent = V.room;
       B.innerHTML = `<div style="margin-top:20px"><input id="nm" placeholder="내 이름" maxlength="20"></div><p class="err">${esc(V.err)}</p><button class="btn big" id="en">입장하기</button>`;
-      const go = () => { const n = $('nm').value.trim(); if (!n) return; sfx.unlock(); sfx.coin(); u = { name: n, token: hex(16), result: null, opened: false }; saveU(); V.err = ''; setPhase('wait'); connect(); };
+      const go = () => { const n = $('nm').value.trim(); if (!n) return; sfx.unlock(); sfx.coin(); u = { name: n, token: hex(16), result: null, opened: false }; saveU(); V.err = ''; dead = false; attempt = 0; setPhase('wait'); connect(); };
       $('en').onclick = go; $('nm').onkeydown = e => { if (e.key === 'Enter') go(); };
     } else if (phase === 'wait') {
       T.textContent = '대기 중이에요'; S.textContent = `${V.room} · ${u.name}님, 환영해요!`;
@@ -385,31 +417,80 @@ function viewJoin(id) {
     else setPhase(u.result ? 'capsule' : 'ready');
   }
 
+  /* 연결 관리: 세대(gen)로 이전 연결의 콜백을 무시하고, 타임아웃·하트비트·지수 백오프로 스스로 복구한다 */
+  let gen = 0, attempt = 0, joined = false, connTimer, hb, lastRx = 0;
+  const teardown = () => { clearTimeout(connTimer); clearInterval(hb); gen++; joined = false; try { conn && conn.close(); } catch { } try { peer && peer.destroy(); } catch { } conn = peer = null; };
+  function fail(reason, my) {
+    if (dead || my !== gen) return;
+    teardown(); attempt++;
+    const wait = Math.min(Math.round(1500 * 1.6 ** (attempt - 1)), 10000);
+    const hint = attempt >= 3 ? ' · 계속 안 되면 Wi-Fi ↔ 모바일 데이터를 바꿔 보세요' : '';
+    V.conn = `🟡 ${reason} — ${Math.round(wait / 1000)}초 뒤 다시 시도해요 (${attempt}회)${hint}`; if (phase === 'wait') render();
+    clearTimeout(retry); retry = setTimeout(connect, wait);
+  }
+  function onMsg(m, my) {
+    if (!m || my !== gen) return; lastRx = Date.now(); clearTimeout(connTimer); attempt = 0;
+    if (!joined) { joined = true; V.conn = '🟢 연결됨'; if (phase === 'wait') render(); hb = setInterval(() => { // 하트비트: 방장 응답이 끊기면 재연결
+      if (my !== gen) return; if (Date.now() - lastRx > 25000) return fail('방장 응답이 없어요', my);
+      try { conn && conn.open && conn.send({ t: 'ping', token: u.token }); } catch { }
+    }, 8000); }
+    if (m.t === 'state') onState(m);
+    else if (m.t === 'result') { u.result = m.target; saveU(); if (pending) pending.res(); }
+    else if (m.t === 'err') { V.err = m.msg; if (m.retryName) { u = null; store.del(key); dead = true; teardown(); setPhase('name'); return; } if (phase === 'wait') render(); }
+    else if (m.t === 'closed') { dead = true; teardown(); clearTimeout(retry); dropState(); if (!u.opened) store.del(key); /* 이미 연 결과는 보존 */ location.hash = '#/'; notice('방이 닫혔어요', '방장이 방을 닫아서 방에서 나왔어요. 타이틀 화면으로 돌아갑니다.'); }
+    else if (m.t === 'kicked') { u = null; store.del(key); dropState(); dead = true; teardown(); V.err = '방장이 방에서 내보냈어요.'; setPhase('name'); }
+  }
   function connect() {
-    try { peer && peer.destroy(); } catch { }
-    V.conn = '방장에게 연결 중…'; if (phase === 'wait') render();
-    peer = new Peer();
-    peer.on('open', () => {
-      conn = peer.connect(peerId(id), { reliable: true });
-      conn.on('open', () => { V.conn = '🟢 연결됨'; conn.send({ t: 'join', name: u.name, token: u.token }); if (phase === 'wait') render(); });
-      conn.on('data', m => {
-        if (m.t === 'state') onState(m);
-        else if (m.t === 'result') { u.result = m.target; saveU(); if (pending) pending.res(); }
-        else if (m.t === 'err') { V.err = m.msg; if (m.retryName) { u = null; store.del(key); dead = true; setPhase('name'); return; } if (phase === 'wait') render(); }
-        else if (m.t === 'closed') { dead = true; clearTimeout(retry); dropState(); if (!u.opened) store.del(key); /* 이미 연 결과는 보존 */ location.hash = '#/'; notice('방이 닫혔어요', '방장이 방을 닫아서 방에서 나왔어요. 타이틀 화면으로 돌아갑니다.'); }
-        else if (m.t === 'kicked') { u = null; store.del(key); dropState(); dead = true; V.err = '방장이 방에서 내보냈어요.'; setPhase('name'); }
-      });
-      conn.on('close', () => { if (!dead) { V.conn = '🟡 연결이 끊겼어요. 다시 연결 중…'; if (phase === 'wait') render(); retry = setTimeout(connect, 3000); } });
+    if (dead) return; clearTimeout(retry); teardown(); const my = gen;
+    V.conn = attempt ? `방장에게 다시 연결 중… (${attempt}회째)` : '방장에게 연결 중…'; if (phase === 'wait') render();
+    const pr = peer = new Peer(PEER_OPTS);
+    connTimer = setTimeout(() => fail('방장과 연결되지 않았어요(네트워크가 막혀 있을 수 있어요)', my), 15000);
+    pr.on('open', () => {
+      if (my !== gen) return;
+      const c = conn = pr.connect(peerId(id), { reliable: true });
+      try { const pc = c.peerConnection; if (pc) pc.addEventListener('iceconnectionstatechange', () => { if (pc.iceConnectionState === 'failed') fail('직접 연결에 실패했어요', my); }); } catch { }
+      c.on('open', () => { if (my !== gen) return; c.send({ t: 'join', name: u.name, token: u.token }); });
+      c.on('data', m => onMsg(m, my));
+      c.on('close', () => fail('방장과 연결이 끊겼어요', my));
+      c.on('error', () => fail('연결 오류', my));
     });
-    peer.on('error', e => {
-      V.conn = e.type === 'peer-unavailable' ? '🟡 방장이 아직 방을 열지 않았어요. 자동으로 다시 시도합니다…' : '🔴 연결 오류: ' + e.type + ' (재시도 중)';
-      if (phase === 'wait') render(); if (!dead) retry = setTimeout(connect, 3000);
+    pr.on('disconnected', () => { if (my === gen && !pr.destroyed) { try { pr.reconnect(); } catch { } } });
+    pr.on('error', e => fail(e.type === 'peer-unavailable' ? '방장이 아직 방을 열지 않았어요' : '연결 오류: ' + e.type, my));
+  }
+  const wake = () => { // 절전·네트워크 전환 후 돌아오면 바로 확인
+    if (dead || !u || phase === 'name') return;
+    if (!joined) { attempt = 0; connect(); } else { try { conn && conn.open ? conn.send({ t: 'ping', token: u.token }) : fail('연결이 끊겼어요', gen); } catch { fail('연결이 끊겼어요', gen); } }
+  };
+  const onVis = () => { if (!document.hidden) wake(); };
+  addEventListener('online', wake); document.addEventListener('visibilitychange', onVis);
+
+  /* 입장 전 방 확인: 방장이 없는 방(닫힘·없는 ID)은 이름 입력 전에 404 를 보여준다.
+     방장이 새로고침하는 짧은 공백에 속지 않도록 몇 초 간격으로 3번 확인한 뒤에야 404 로 판단한다. */
+  let probePeer, probeTimer, probeRetry;
+  function notFound() {
+    killG(); phase = 'notfound'; window.scrollTo(0, 0);
+    $app.innerHTML = `<div class="solo center"><p class="m" style="font-size:22px">404</p><h2 class="t">방을 찾을 수 없어요</h2><p class="m" style="margin-top:10px">닫혔거나 존재하지 않는 방이에요.<br>방장에게 새 초대 링크를 받아 주세요.</p><a class="btn" href="#/">홈으로</a> <button class="btn alt" id="rechk">다시 확인</button></div>`;
+    $('rechk').onclick = () => probeRoom();
+  }
+  function probeRoom(n = 0) {
+    if (!/^[0-9a-f]{10}$/.test(id || '')) return notFound();
+    killG(); phase = 'check';
+    $app.innerHTML = '<div class="solo center"><h2 class="t">방을 확인하는 중…</h2><p class="m" style="margin-top:8px">잠시만 기다려 주세요</p></div>';
+    let settled = false;
+    const finish = fn => { if (settled || dead) return; settled = true; clearTimeout(probeTimer); try { probePeer && probePeer.destroy(); } catch { } fn(); };
+    const unreachable = () => finish(() => { if (n < 2) probeRetry = setTimeout(() => probeRoom(n + 1), 1500); else notFound(); });
+    const pr = probePeer = new Peer(PEER_OPTS);
+    // 방금 닫힌 방은 시그널링 서버에 잠깐 남아 오류 없이 응답만 없으므로, 타임아웃도 '연결 불가'로 본다 (느린 망은 '다시 확인' 버튼으로)
+    probeTimer = setTimeout(unreachable, 4000);
+    pr.on('open', () => { const c = pr.connect(peerId(id), { reliable: true }); c.on('open', () => finish(() => setPhase('name'))); c.on('error', () => { }); });
+    pr.on('error', e => {
+      if (e.type === 'peer-unavailable') unreachable();
+      else finish(() => setPhase('name')); // 시그널링 서버 자체 오류 등 방 상태를 알 수 없는 경우는 입장 화면으로 — 이후 연결은 자동 재시도
     });
   }
-
-  if (!u) setPhase('name');
+  if (!u) probeRoom();
   else { if (u.opened) setPhase('opened'); else { setPhase('wait'); } connect(); }
-  cleanup = () => { dead = true; clearTimeout(retry); try { peer && peer.destroy(); } catch { } };
+  cleanup = () => { dead = true; clearTimeout(retry); removeEventListener('online', wake); document.removeEventListener('visibilitychange', onVis); clearTimeout(probeTimer); clearTimeout(probeRetry); try { probePeer && probePeer.destroy(); } catch { } teardown(); };
 }
 
 route();
