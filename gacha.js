@@ -164,8 +164,8 @@ class Gacha {
     this.q('.m-dome').addEventListener('click', () => { if (!this.busy && !this.ready) this.rattle(); });
   }
   fit() {
-    const pw = (this.host.parentElement || this.host).clientWidth || MW, wide = innerWidth >= 900;
-    const s = Math.max(.5, Math.min(pw / MW, innerHeight * (this.hf || (wide ? .88 : .66)) / MH, this.max));
+    const pw = (this.host.parentElement || this.host).clientWidth || MW, wide = innerWidth >= 900, small = innerWidth < 600;
+    const s = Math.max(.45, Math.min(pw / MW, innerHeight * (this.hf || (wide ? .88 : small ? .52 : .66)) / MH, small ? Math.min(this.max, .85) : this.max)); // 모바일은 머신을 작게
     this.mach.style.transform = `scale(${s})`; this.fitEl.style.width = MW * s + 'px'; this.fitEl.style.height = MH * s + 'px';
   }
   loop(t) {
