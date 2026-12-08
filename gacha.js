@@ -8,7 +8,7 @@ const INK = '#1b1340', CREAM = '#fffdf2';
 /* ---------- 효과음 (WebAudio 합성, 파일 없음) ---------- */
 const sfx = (() => {
   let ctx = null, muted = false;
-  try { muted = localStorage.getItem('manitto:mute') === '1'; } catch { }
+  try { muted = sessionStorage.getItem('manitto:mute') === '1'; } catch { }
   const unlock = () => { if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { } } if (ctx && ctx.state === 'suspended') ctx.resume(); return ctx; };
   const tone = (f0, f1, dur, type = 'sine', vol = .15, delay = 0) => {
     if (muted) return; const c = unlock(); if (!c) return; const t = c.currentTime + delay;
@@ -26,7 +26,7 @@ const sfx = (() => {
   };
   return {
     get muted() { return muted; },
-    toggle() { muted = !muted; try { localStorage.setItem('manitto:mute', muted ? '1' : '0'); } catch { } if (!muted) unlock(); return muted; },
+    toggle() { muted = !muted; try { sessionStorage.setItem('manitto:mute', muted ? '1' : '0'); } catch { } if (!muted) unlock(); return muted; },
     unlock,
     tick() { noise(.03, .22, 2600); tone(1000, 520, .04, 'square', .04); },
     clunk() { tone(170, 45, .28, 'sine', .4); noise(.09, .14, 300); },
