@@ -376,7 +376,7 @@ function getHost(id) {
   const ex = hosts.get(id); if (ex) return ex.closed ? null : ex;
   const key = 'manitto:admin:' + id, room = store.get(key); if (!room) return null;
   const h = { id, key, room, chat: [], chatSeq: 0, lastChat: new Map(), online: new Map(), peer: null, status: '연결 중…', retry: null, closed: false, ui: null };
-  hosts.set(id, h); hostStart(h); return h;
+  hosts.set(id, h); hostStart(h); keepAwake(); return h;
 }
 function hostStart(h) {
   clearTimeout(h.retry); try { h.peer && h.peer.destroy(); } catch { }
@@ -434,6 +434,9 @@ function hostClose(h, after) { // 방 닫기: 참가자에게 closed 를 보내�
 }
 const hostWake = h => { if (!h.peer) return; if (h.peer.destroyed) hostStart(h); else if (h.peer.disconnected) { try { h.peer.reconnect(); } catch { } } }; // 절전/네트워크 전환 후 복구
 const hostWakeAll = () => hosts.forEach(h => hostWake(h));
+let wakeLock = null; // 방장 폰 화면이 꺼지면 탭이 멈춰 방이 사라진 것과 같아지므로, 방이 열려 있는 동안 화면을 켜 둔다(지원 브라우저만)
+async function keepAwake() { if (!('wakeLock' in navigator) || wakeLock) return; try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } catch { } }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && hosts.size) keepAwake(); });
 addEventListener('online', hostWakeAll); document.addEventListener('visibilitychange', () => { if (!document.hidden) hostWakeAll(); });
 
 /* ---------- 방장(호스트) ---------- */
@@ -543,7 +546,7 @@ function viewJoin(id) {
   const cached = store.get(stKey) || {};
   const V = { room: cached.room || '', mode: normMode(cached.mode), wins: [], on: [], list: Array.isArray(cached.list) ? cached.list : [], done: !!cached.done, err: '', conn: '연결 중…', col: null, rect: null };
   const saveU = () => store.set(key, u);
-  let hp = null, dispensing = false, chat = []; // 대기실: 캡슐 무기 놀이 / 캡슐 배출 중 여부 / 채팅 기록
+  let hp = null, dispensing = false, chat = [], chatPlace = null; // 대기실: 캡슐 무기 놀이 / 캡슐 배출 중 여부 / 채팅 기록
   function paintChat() {
     const e = $('wclog'); if (!e) return; const nb = e.scrollTop + e.clientHeight >= e.scrollHeight - 8;
     e.innerHTML = chat.map(m => `<div class="msg ${u && m.from === u.name ? 'me' : ''}"><b>${esc(m.from)}</b> ${esc(maskBad(m.text))}</div>`).join('') || '<p class="m">첫 메시지를 남겨 보세요!</p>'; if (nb) e.scrollTop = e.scrollHeight;
@@ -555,7 +558,7 @@ function viewJoin(id) {
   }
   const sizeChat = () => sizeChatFor($('wchat'), $('wrow'));
   function leaveWait() { // 대기 화면을 떠날 때 놀이 정리
-    if (hp) { hp.destroy(); hp = null; } const row = $('wrow'); if (row) { const mh = $('mhost'); if (mh) row.before(mh); row.remove(); } if (G) { G.setPlay(false); G.onLap = null; G.onFit = null; G.fit(); }
+    if (hp) { hp.destroy(); hp = null; } if (chatPlace) { removeEventListener('resize', chatPlace); chatPlace = null; } const row = $('wrow'); if (row) { const mh = $('mhost'); if (mh) row.before(mh); row.remove(); } if (G) { G.setPlay(false); G.onLap = null; G.onFit = null; G.fit(); }
   }
   const dropState = () => store.del(stKey);
 
@@ -571,8 +574,8 @@ function viewJoin(id) {
       if (!($('pbody') && !$('mhost'))) { killG(); $app.innerHTML = `<div class="solo center"><h2 class="t" id="ptitle"></h2><p class="m" id="psub"></p><div id="pbody"></div></div>`; }
       const T = $('ptitle'), S = $('psub'), B = $('pbody');
       T.textContent = V.room || '방 확인 중…'; S.textContent = V.room ? MODE_LABEL[V.mode] : '';
-      if ($('nm')) { B.querySelector('.err').textContent = V.err; return; } // 이미 그려져 있으면 입력 중인 이름을 지우지 않는다
-      B.innerHTML = `<div style="margin-top:20px"><input id="nm" placeholder="내 이름" maxlength="20"></div><p class="err">${esc(V.err)}</p><button class="btn big" id="en">입장하기</button>`;
+      if ($('nm')) { B.querySelector('.err').textContent = V.err; if ($('nstat')) $('nstat').textContent = V.conn; return; } // 이미 그려져 있으면 입력 중인 이름을 지우지 않는다
+      B.innerHTML = `<div style="margin-top:20px"><input id="nm" placeholder="내 이름" maxlength="20"></div><p class="err">${esc(V.err)}</p><button class="btn big" id="en">입장하기</button><p class="m" id="nstat" style="margin-top:12px;font-size:14px">${esc(V.conn)}</p>`;
       const go = () => { const n = $('nm').value.trim(); if (!n) return; sfx.unlock(); sfx.coin(); u = { name: n, token: hex(16), result: null, opened: false }; saveU(); V.err = ''; dead = false; attempt = 0; setPhase('wait');
         if (conn && conn.open) { V.conn = '입장 중…'; try { conn.send({ t: 'join', name: u.name, token: u.token }); } catch { connect(); } } // 미리 맺어 둔 연결로 바로 입장
         else if (!peer) connect(); /* 연결 중이면 열리는 즉시 join 이 전송된다 */ };
@@ -590,7 +593,8 @@ function viewJoin(id) {
       $('wlist').innerHTML = V.list.map(n => `<span class="badge ${n === u.name ? 'me' : ''}" title="${V.on.includes(n) ? '연결됨' : '연결 안 됨'}"><i class="od ${V.on.includes(n) || (n === u.name && /연결됨/.test(V.conn)) ? 'on' : ''}"></i>${esc(n)}</span>`).join(''); $('wconn').textContent = V.conn; $('werr').textContent = V.err;
       if (!$('wrow')) { // 머신 옆에 머신과 같은 높이의 채팅창 (좁은 화면에서는 아래로)
         const row = document.createElement('div'); row.id = 'wrow'; row.className = 'wrow'; const mh = $('mhost'); mh.before(row); row.appendChild(mh);
-        const c = document.createElement('div'); c.className = 'chat side'; c.id = 'wchat'; c.innerHTML = '<div class="clog" id="wclog"></div><div class="crow"><input id="wcin" placeholder="대기 중인 사람들과 채팅" maxlength="100"><button class="btn sm" id="wcsend" style="margin:0;flex:none">전송</button></div>'; row.appendChild(c);
+        const c = document.createElement('div'); c.className = 'chat side'; c.id = 'wchat'; c.innerHTML = '<div class="clog" id="wclog"></div><div class="crow"><input id="wcin" placeholder="대기 중인 사람들과 채팅" maxlength="100"><button class="btn sm" id="wcsend" style="margin:0;flex:none">전송</button></div>'; const place = () => { const w = innerWidth >= 760; if (w && c.parentElement !== row) row.appendChild(c); else if (!w && c.parentElement !== B) B.appendChild(c); sizeChat(); }; // 넓은 화면: 머신 옆 / 좁은 화면: 안내·목록 아래
+        place(); chatPlace = place; addEventListener('resize', place);
         const say = () => { const t = $('wcin').value.trim(); if (!t || !conn || !conn.open) return; try { conn.send({ t: 'chat', token: u.token, text: t }); } catch { } $('wcin').value = ''; };
         $('wcsend').onclick = say; $('wcin').onkeydown = e => { if (e.key === 'Enter') say(); }; paintChat();
         if (G) { G.onFit = sizeChat; G.fit(); } // 채팅창 높이 = 머신 윗면부터 다리 끝까지
@@ -727,8 +731,8 @@ function viewJoin(id) {
 
   /* 연결 관리: 페이지가 열리면 이름 입력 전에 미리 연결해 두고(입장은 그 연결로 바로), 세대(gen)로 이전 연결의 콜백을 무시하며,
      타임아웃·하트비트·지수 백오프로 스스로 복구한다. 404 는 방장이 'gone' 이라고 답하거나 peer-unavailable 이 연속될 때만 — 타임아웃은 근거가 아니다. */
-  let gen = 0, attempt = 0, alive = false, joined = false, unavail = 0, connTimer, hb, lastRx = 0, connStart = 0;
-  const teardown = () => { clearTimeout(connTimer); clearInterval(hb); gen++; alive = joined = false; try { conn && conn.close(); } catch { } try { peer && peer.destroy(); } catch { } conn = peer = null; };
+  let gen = 0, attempt = 0, alive = false, joined = false, unavail = 0, connTimer, hb, iceWatch, lastRx = 0, connStart = 0;
+  const teardown = () => { clearTimeout(connTimer); clearInterval(hb); clearInterval(iceWatch); gen++; alive = joined = false; try { conn && conn.close(); } catch { } try { peer && peer.destroy(); } catch { } conn = peer = null; };
   function notFound() {
     dead = true; teardown(); clearTimeout(retry); killG(); phase = 'notfound'; window.scrollTo(0, 0);
     $app.innerHTML = `<div class="solo center"><p class="m" style="font-size:22px">404</p><h2 class="t">방을 찾을 수 없어요</h2><p class="m" style="margin-top:10px">닫혔거나 존재하지 않는 방이에요.<br>방장에게 새 초대 링크를 받아 주세요.</p><a class="btn" href="#/">홈으로</a> <button class="btn alt" id="rechk">다시 확인</button></div>`;
@@ -742,11 +746,11 @@ function viewJoin(id) {
   }
   function fail(reason, my, kind) {
     if (dead || my !== gen) return;
-    if (kind === 'unavailable' && !u && ++unavail >= 3) return notFound(); // 아직 입장 전이고 방장이 계속 없음
+    if (kind === 'unavailable' && !u && ++unavail >= 8) return notFound(); // 아직 입장 전이고 방장이 약 40초 넘게 계속 없음(방장이 잠깐 끊긴 경우 바로 404 를 띄우지 않는다)
     teardown(); attempt++;
     const wait = kind === 'unavailable' && !u ? 4500 /* PeerJS 서버는 같은 대상에 4초 미만 간격으로 다시 연결하면 응답하지 않는다 */ : Math.min(Math.round(1500 * 1.6 ** (attempt - 1)), 10000);
     const hint = attempt >= 3 ? ' · 계속 안 되면 Wi-Fi ↔ 모바일 데이터를 바꿔 보세요' : '';
-    V.conn = `🟡 ${reason} — ${Math.round(wait / 1000)}초 뒤 다시 시도해요 (${attempt}회)${hint}`; if (phase === 'wait') render();
+    V.conn = `🟡 ${reason}${kind ? ' [' + kind + ']' : ''} — ${Math.round(wait / 1000)}초 뒤 다시 시도해요 (${attempt}회)${hint}`; if (phase === 'wait' || phase === 'name') render();
     clearTimeout(retry); retry = setTimeout(connect, wait);
   }
   function onMsg(m, my) {
@@ -756,7 +760,7 @@ function viewJoin(id) {
       if (my !== gen) return; if (Date.now() - lastRx > 25000) return fail('방장 응답이 없어요', my);
       try { conn && conn.open && conn.send({ t: 'ping', token: u ? u.token : 'anon' }); } catch { }
     }, 8000); }
-    if (m.t === 'hi') { V.conn = '🟢 연결됨'; if (typeof m.room === 'string') { V.room = m.room; V.mode = normMode(m.mode); if (!u) store.set(stKey, { room: V.room, mode: V.mode, list: V.list, done: V.done }); } if (phase === 'wait' || phase === 'name') render(); }
+    if (m.t === 'hi') { unavail = 0; V.conn = '🟢 방장과 연결됨'; if (typeof m.room === 'string') { V.room = m.room; V.mode = normMode(m.mode); if (!u) store.set(stKey, { room: V.room, mode: V.mode, list: V.list, done: V.done }); } if (phase === 'wait' || phase === 'name') render(); }
     else if (m.t === 'state') { joined = true; V.conn = '🟢 연결됨'; onState(m); }
     else if (m.t === 'result') { u.result = m.target; saveU(); if (pending) pending.res(); }
     else if (m.t === 'err') { V.err = m.msg; if (m.retryName) { u = null; store.del(key); dead = true; teardown(); setPhase('name'); return; } if (phase === 'wait') render(); }
@@ -768,15 +772,17 @@ function viewJoin(id) {
   function connect() {
     if (dead) return; clearTimeout(retry); teardown(); const my = gen;
     if (!/^([0-9]{4}|[0-9a-f]{10})$/.test(id || '')) return notFound(); // 4자리 숫자 코드(새 방) 또는 이전 10자리 hex
-    V.conn = attempt ? `방장에게 다시 연결 중… (${attempt}회째)` : '방장에게 연결 중…'; if (phase === 'wait') render();
+    let stage = 1, ice = ''; const say = t => { V.conn = (attempt ? `(${attempt + 1}번째 시도) ` : '') + t; if (phase === 'wait' || phase === 'name') render(); }; // 어느 단계에서 막혔는지 보여 준다
+    say('① 중계 서버에 접속하는 중…');
     connStart = Date.now(); const pr = peer = new Peer(PEER_OPTS);
-    connTimer = setTimeout(() => fail('방장과 연결되지 않았어요(네트워크가 막혀 있을 수 있어요)', my, 'timeout'), 15000);
+    connTimer = setTimeout(() => fail(stage === 1 ? '① 중계 서버에 접속하지 못했어요 — 이 네트워크가 PeerJS 서버를 막고 있을 수 있어요' : stage === 2 ? `② 방장과 직접 연결하지 못했어요${ice ? ' (ICE: ' + ice + ')' : ''} — 방장과 다른 네트워크(모바일 데이터 등)면 중계(TURN)가 필요할 수 있어요` : '③ 연결은 됐지만 방장이 응답하지 않아요', my, 'timeout-' + stage), 15000);
     pr.on('open', () => {
-      if (my !== gen) return;
+      if (my !== gen) return; stage = 2; say('② 방장을 찾아 직접 연결하는 중…');
       const c = conn = pr.connect(peerId(id), { reliable: true });
-      try { const pc = c.peerConnection; if (pc) pc.addEventListener('iceconnectionstatechange', () => { if (pc.iceConnectionState === 'failed') fail('직접 연결에 실패했어요', my, 'ice'); }); } catch { }
+      try { const pc = c.peerConnection; if (pc) pc.addEventListener('iceconnectionstatechange', () => { if (pc.iceConnectionState === 'failed') fail('② 직접 연결에 실패했어요 (ICE: failed) — 방장과 다른 네트워크면 중계(TURN)가 필요할 수 있어요', my, 'ice'); }); } catch { }
+      clearInterval(iceWatch); iceWatch = setInterval(() => { if (my !== gen || stage !== 2) return clearInterval(iceWatch); const pc = c.peerConnection; if (pc && pc.iceConnectionState !== ice) { ice = pc.iceConnectionState; say(`② 방장과 직접 연결하는 중… (ICE: ${ice})`); } }, 600);
       // 이름을 이미 입력했으면 바로 입장(join), 아니면 방이 열려 있는지만 확인(hello) — 이후 이름을 입력하면 이 연결로 바로 join 한다
-      c.on('open', () => { if (my !== gen) return; c.send(u ? { t: 'join', name: u.name, token: u.token } : { t: 'hello', token: 'anon' }); });
+      c.on('open', () => { if (my !== gen) return; stage = 3; clearInterval(iceWatch); say('③ 방장 응답을 기다리는 중…'); c.send(u ? { t: 'join', name: u.name, token: u.token } : { t: 'hello', token: 'anon' }); });
       c.on('data', m => onMsg(m, my));
       // 없는 피어에 연결하면 연결의 close 와 peer 의 peer-unavailable 이 거의 동시에 오므로, 일반 실패는 잠깐 늦춰 peer-unavailable 이 먼저 처리되게 한다
       c.on('close', () => setTimeout(() => fail('방장과 연결이 끊겼어요', my, 'close'), 400));
@@ -795,7 +801,7 @@ function viewJoin(id) {
 
   if (!u) { setPhase('name'); connect(); } // 이름 입력 화면을 바로 보여주고, 그동안 방장 연결을 미리 맺는다
   else { if (u.opened) setPhase('opened'); else { setPhase('wait'); } connect(); }
-  cleanup = () => { dead = true; if (hp) hp.destroy(); clearTimeout(retry); removeEventListener('online', wake); document.removeEventListener('visibilitychange', onVis); teardown(); };
+  cleanup = () => { dead = true; if (chatPlace) removeEventListener('resize', chatPlace); if (hp) hp.destroy(); clearTimeout(retry); removeEventListener('online', wake); document.removeEventListener('visibilitychange', onVis); teardown(); };
 }
 
 // 이 탭에 저장된 방은 화면과 상관없이 열어 둔다 (홈에 있어도, 다른 방을 보고 있어도 참가자가 접속 가능)

@@ -117,7 +117,7 @@ class ViewModel {
     this.dpr = Math.min(window.devicePixelRatio || 1, 2); this.t = 0; this.kick = 0; this.m = null; this.id = ''; this.px = 0; this.py = 0; this.anim = null; this.fly = null; this.cache = {}; this.xf = null; this.size();
     this._rs = () => this.size(); addEventListener('resize', this._rs);
   }
-  size() { const cv = this.cv; this.W = innerWidth; this.H = innerHeight; cv.width = this.W * this.dpr; cv.height = this.H * this.dpr; cv.style.width = this.W + 'px'; cv.style.height = this.H + 'px'; this.f = this.H * .98; this.cx = this.W / 2; this.cy = this.H * .46; }
+  size() { const cv = this.cv; this.W = innerWidth; this.H = innerHeight; cv.width = this.W * this.dpr; cv.height = this.H * this.dpr; cv.style.width = this.W + 'px'; cv.style.height = this.H + 'px'; this.f = Math.min(this.H * .98, this.W * 1.6); this.cx = this.W / 2; this.cy = this.H * .46; } // 세로로 긴 화면에서는 가로폭 기준으로 줄인다
   setWeapon(id) { this.id = id; this.m = this.cache[id] || (this.cache[id] = ({ gun: buildPistol, flame: buildFlame, hammer: buildHammer, bomb: buildBomb })[id]()); this.cv.hidden = false; this.anim = null; this.kick = 0; }
   hide() { this.m = null; this.cv.hidden = true; this.anim = null; }
   /* 화면 좌표 → 카메라 공간의 방향/점 */
@@ -136,7 +136,8 @@ class ViewModel {
   /* 현재 자세(회전·이동) 계산: 총·화염방사기는 총구가 커서를 향하고, 망치·폭탄은 쥔 자세 */
   pose(px, py) {
     const m = this.m, T = this.t, kk = this.kick, sw = [Math.sin(T * 1.7) * .004, Math.cos(T * 2.3) * .003, 0];
-    let pos = [m.pos[0] + sw[0], m.pos[1] + sw[1], m.pos[2] + sw[2]], yaw = 0, pitch = 0, roll = 0;
+    const kz = this.W < 640 ? 1.5 : 1, pz = m.pos[2] * kz, kx = Math.min(1, this.W * .3 / (this.f * m.pos[0] / pz)); // 폭이 좁으면 무기를 멀리(작게) 두고 중앙 쪽으로 당겨 화면 밖으로 나가지 않게 한다
+    let pos = [m.pos[0] * kx + sw[0], m.pos[1] + sw[1], pz + sw[2]], yaw = 0, pitch = 0, roll = 0;
     if (this.id === 'gun' || this.id === 'flame') {
       const d = this.ray(px, py), far = 9, Tp = [d[0] * far, d[1] * far, far], M0 = [pos[0] + m.muzzle[0] - m.pivot[0], pos[1] + m.muzzle[1] - m.pivot[1], pos[2] + m.muzzle[2] - m.pivot[2]];
       const v = D3.norm(D3.sub(Tp, M0)); yaw = Math.max(-.85, Math.min(.5, Math.atan2(v[0], v[2]))); pitch = Math.max(-.25, Math.min(.9, Math.asin(Math.max(-1, Math.min(1, -v[1])))));

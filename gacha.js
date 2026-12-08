@@ -172,7 +172,7 @@ class Gacha {
   }
   fit() {
     const par = this.host.parentElement || this.host; let pw = par.clientWidth || MW; if (par.id === 'wrow' && getComputedStyle(par).flexDirection === 'row') pw -= 396; /* 옆 채팅창 자리 */ pw = Math.max(200, pw); const wide = innerWidth >= 900, small = innerWidth < 600;
-    const s = Math.max(.45, Math.min(pw / MW, innerHeight * (this.hf || (wide ? .88 : small ? .52 : .66)) / MH, small ? Math.min(this.max, .85) : this.max)); // 모바일은 머신을 작게
+    const s = Math.max(.45, Math.min(pw / MW, innerHeight * (this.hf || (wide ? .88 : small ? .52 : innerHeight < 520 ? .86 : .66)) / MH, small ? Math.min(this.max, .85) : this.max)); // 모바일은 머신을 작게
     this.mach.style.transform = `scale(${s})`; this.fitEl.style.width = MW * s + 'px'; this.fitEl.style.height = MH * s + 'px'; if (this.onFit) this.onFit();
   }
   loop(t) {
